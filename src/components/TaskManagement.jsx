@@ -122,13 +122,18 @@ export default function TaskManagement() {
     }
   };
   
+  const savedProjectCodes = localStorage.getItem('syntegra_project_codes') || 'PRJ-001, PRJ-002, PROJECT-X';
+  const savedTaskCodes = localStorage.getItem('syntegra_task_codes') || 'KOMPLAIN, INSIDEN, REGULER';
+
   const [sysConfig, setSysConfig] = useState({ 
     brandName: 'SYNTEGRA SERVICES', 
     autoEmail: false, 
     maintenanceMode: false,
     maxUploadSize: '5',
     sessionTimeout: '60',
-    strictMode: false
+    strictMode: false,
+    projectCodes: savedProjectCodes,
+    taskCodes: savedTaskCodes
   });
   const [configForm, setConfigForm] = useState(sysConfig); 
 
@@ -147,6 +152,9 @@ export default function TaskManagement() {
   const [isDivMenuOpen, setIsDivMenuOpen] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [showKpiInfoModal, setShowKpiInfoModal] = useState(false); // <-- State Modal Info KPI
+  const [showAllKpi, setShowAllKpi] = useState(false); // <-- State Papan Peringkat Extend
+  const [sidebarDeptsOpen, setSidebarDeptsOpen] = useState({}); // <-- State untuk Tree Menu Departemen
+  const [kpiFilterMonth, setKpiFilterMonth] = useState(''); // <-- State Filter Periode Bulan KPI
   
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isEditUserModalOpen, setIsEditUserModalOpen] = useState(false);
@@ -237,13 +245,15 @@ export default function TaskManagement() {
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
-          alert(`File "${file.name}" ditolak. Hanya JPG, PNG, atau PDF.`);
+        const fileExt = file.name.split('.').pop().toLowerCase();
+        const isValid = file.type.startsWith('image/') || file.type === 'application/pdf' || ['jpg', 'jpeg', 'png', 'pdf'].includes(fileExt);
+
+        if (!isValid) {
+          alert(`File "${file.name}" ditolak. Hanya format JPG, PNG, atau PDF yang diizinkan.`);
           continue;
         }
 
-        const fileExt = file.name.split('.').pop();
-        const fileName = `lampiran_${Date.now()}_${Math.floor(Math.random()*1000)}_${currentUser.id}.${fileExt}`;
+        const fileName = `lampiran_${Date.now()}_${i}_${currentUser.id}.${fileExt}`;
 
         const { error: uploadError } = await supabase.storage.from('task-attachments').upload(fileName, file);
         if (uploadError) throw uploadError;
@@ -269,6 +279,28 @@ export default function TaskManagement() {
         const updatedTask = { ...selectedTask, attachments: updatedAttachments };
         setSelectedTask(updatedTask);
         setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
+
+        // NOTIFIKASI UPLOAD LAMPIRAN BUKTI
+        const assignees = getAssigneesArray(selectedTask.assignedTo);
+        const relevantUserIds = new Set([...assignees, selectedTask.assignedBy]);
+        const notifsToInsert = [];
+        
+        relevantUserIds.forEach(targetUserId => {
+          if (targetUserId && String(targetUserId) !== String(currentUser.id)) {
+             notifsToInsert.push({
+                userId: targetUserId,
+                type: 'system',
+                message: `📎 ${currentUser.name} menambahkan dokumen/foto baru pada tugas "${selectedTask.title}"`,
+                read_status: false,
+                time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+                taskId: selectedTask.id
+             });
+          }
+        });
+
+        if (notifsToInsert.length > 0) {
+           await supabase.from('notifications').insert(notifsToInsert);
+        }
       }
     } catch (err) {
       alert('Error terhubung ke server saat upload: ' + err.message);
@@ -576,11 +608,15 @@ export default function TaskManagement() {
            maintenance_mode: configForm.maintenanceMode,
            max_upload_size: configForm.maxUploadSize, 
            session_timeout: configForm.sessionTimeout, 
-           strict_mode: configForm.strictMode         
+           strict_mode: configForm.strictMode,
+           project_codes: configForm.projectCodes,
+           task_codes: configForm.taskCodes
         })
         .eq('id', 1);
       
       if (!error) {
+        localStorage.setItem('syntegra_project_codes', configForm.projectCodes || '');
+        localStorage.setItem('syntegra_task_codes', configForm.taskCodes || '');
         setSysConfig(configForm); 
         alert('Pengaturan sistem berhasil disimpan permanen!');
       } else {
@@ -685,12 +721,17 @@ export default function TaskManagement() {
   // FUNGSI AUTO-COLLAPSE SIDEBAR SAAT BUKA DETAIL
   const handleOpenTaskDetail = (task) => {
     setSelectedTask(task);
+    setIsChatOpen(false); // PASTIKAN BARIS INI ADA: Tutup chat saat buka tugas baru
+    setIsEditingDesc(false);
+    setEditingMsgId(null);
     if (window.innerWidth >= 768) setIsSidebarOpen(false); // Otomatis tutup sidebar di Laptop/PC
   };
 
   // FUNGSI OTOMATIS BUKA SIDEBAR KEMBALI SAAT TUTUP DETAIL
   const handleCloseTaskDetail = () => {
     setSelectedTask(null);
+    setIsChatOpen(false);
+    setIsEditingDesc(false);
     if (window.innerWidth >= 768) setIsSidebarOpen(true); // Buka kembali sidebar di Laptop/PC
   };
 
@@ -738,7 +779,22 @@ export default function TaskManagement() {
         updatePayload.approved_by = null;
       }
       const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);
-      if (error) loadTasksFromDB(); // Rollback jika error
+      
+      if (!error) {
+        // NOTIFIKASI DRAG & DROP
+        if (String(task.assignedBy) !== String(currentUser.id)) {
+           await supabase.from('notifications').insert([{
+              userId: task.assignedBy,
+              type: 'system',
+              message: `📝 ${currentUser.name} memindahkan tugas "${task.title}" menjadi ${finalStatus.toUpperCase()}`,
+              read_status: false,
+              time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+              taskId: taskId
+           }]);
+        }
+      } else {
+        loadTasksFromDB(); // Rollback jika error
+      }
     } catch (error) { loadTasksFromDB(); }
   };
 
@@ -746,6 +802,7 @@ export default function TaskManagement() {
     try {
       setTaskFormType(formType);
       setTaskAssignMode(assignMode);
+      setCleaningPhotos([]); // Bersihkan sisa lampiran sebelumnya
       
       // Keamanan ekstra untuk memastikan ID User terbaca
       const safeAssignees = (assignMode === 'personal' && currentUser?.id) ? [currentUser.id] : [];
@@ -755,7 +812,9 @@ export default function TaskManagement() {
         description: '', 
         assignedTo: safeAssignees, 
         priority: 'medium', 
-        dueDate: '' 
+        dueDate: '',
+        projectCode: '',
+        taskCode: ''
       });
       
       // Eksekusi pembukaan modal
@@ -767,23 +826,44 @@ export default function TaskManagement() {
   };
 
   const handleUploadCleaningPhoto = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) return alert('Hanya format gambar yang diizinkan!');
+    const files = Array.from(e.target.files);
+    if (!files || files.length === 0) return;
     
     setIsUploadingPhoto(true);
     try {
-      const fileExt = file.name.split('.').pop();
-      const fileName = `cleaning_${Date.now()}_${currentUser.id}.${fileExt}`;
-      const { error: uploadError } = await supabase.storage.from('task-attachments').upload(fileName, file);
-      if (uploadError) throw uploadError;
-      const { data: publicUrlData } = supabase.storage.from('task-attachments').getPublicUrl(fileName);
-      
-      setCleaningPhotos(prev => [...prev, {
-        id: Date.now(), name: file.name, url: publicUrlData.publicUrl, type: file.type, uploaderId: currentUser.id
-      }]);
+      const uploadedPhotos = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const fileExt = file.name.split('.').pop().toLowerCase();
+        const isValid = file.type.startsWith('image/') || file.type === 'application/pdf' || ['jpg', 'jpeg', 'png', 'pdf'].includes(fileExt);
+
+        if (!isValid) {
+          alert(`File "${file.name}" ditolak. Hanya format JPG, PNG, atau PDF yang diizinkan.`);
+          continue;
+        }
+
+        const fileName = `lampiran_${Date.now()}_${i}_${currentUser.id}.${fileExt}`;
+        
+        const { error: uploadError } = await supabase.storage.from('task-attachments').upload(fileName, file);
+        if (uploadError) throw uploadError;
+        
+        const { data: publicUrlData } = supabase.storage.from('task-attachments').getPublicUrl(fileName);
+        
+        uploadedPhotos.push({
+          id: Date.now() + i, 
+          name: file.name, 
+          url: publicUrlData.publicUrl, 
+          type: file.type, 
+          uploaderId: currentUser.id
+        });
+      }
+
+      if (uploadedPhotos.length > 0) {
+        setCleaningPhotos(prev => [...prev, ...uploadedPhotos]);
+      }
     } catch (err) {
-      alert('Gagal upload foto: ' + err.message);
+      alert('Gagal upload lampiran: ' + err.message);
     } finally {
       setIsUploadingPhoto(false);
       e.target.value = '';
@@ -933,7 +1013,7 @@ export default function TaskManagement() {
   
   const [selectedTask, setSelectedTask] = useState(null);
   const [newComment, setNewComment] = useState(''); 
-  const [newTask, setNewTask] = useState({ title: '', description: '', assignedTo: [], priority: 'medium', dueDate: '' });
+  const [newTask, setNewTask] = useState({ title: '', description: '', assignedTo: [], priority: 'medium', dueDate: '', projectCode: '', taskCode: '' });
   
   // STATE BARU: UI Modal & Fitur Interaktif
   const [isChatOpen, setIsChatOpen] = useState(false); // Toggle Split View
@@ -941,12 +1021,16 @@ export default function TaskManagement() {
   const [editDescText, setEditDescText] = useState('');
   const [editingMsgId, setEditingMsgId] = useState(null);
   const [editMsgText, setEditMsgText] = useState('');
+  const [isExtending, setIsExtending] = useState(false);
+  const [extendForm, setExtendForm] = useState({ date: '', reason: '' });
 
   // Reset state saat modal dibuka/tutup
   useEffect(() => {
     setIsChatOpen(false);
     setIsEditingDesc(false);
     setEditingMsgId(null);
+    setIsExtending(false);
+    setExtendForm({ date: '', reason: '' });
   }, [selectedTask?.id]);
 
   // FUNGSI UPDATE KETERANGAN TUGAS
@@ -961,6 +1045,59 @@ export default function TaskManagement() {
         setIsEditingDesc(false);
       }
     } catch (err) { alert("Gagal update keterangan."); }
+  };
+
+  // FUNGSI PENGAJUAN PERPANJANGAN WAKTU (DEADLINE)
+  const handleExtendDeadline = async (e) => {
+    e.preventDefault();
+    if (!extendForm.date || !extendForm.reason.trim()) return alert('Pilih tanggal baru dan isi alasan perpanjangan!');
+
+    const newDueDate = getLocalTimeWithOffset(new Date(extendForm.date));
+    const reasonText = extendForm.reason.trim();
+    
+    try {
+       const { error } = await supabase.from('initial_tasks').update({ dueDate: newDueDate }).eq('id', selectedTask.id);
+       if (!error) {
+          // Buat Log Sistem di Komentar (Chat) agar semua orang tahu
+          const logMsg = {
+            id: Date.now(),
+            userId: currentUser?.id,
+            text: `🕒 [PENGAJUAN PERPANJANGAN WAKTU]\nDeadline tugas diubah menjadi: ${formatDateTime(newDueDate)}\nAlasan Pengajuan: "${reasonText}"`,
+            timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+            isSystem: true
+          };
+
+          const currentComments = Array.isArray(selectedTask.comments) ? selectedTask.comments : [];
+          const updatedCommentsArray = [...currentComments, logMsg];
+          
+          await supabase.from('initial_tasks').update({ comments: updatedCommentsArray }).eq('id', selectedTask.id);
+          
+          // Update State Lokal
+          const updatedTask = { ...selectedTask, dueDate: newDueDate, comments: updatedCommentsArray };
+          setSelectedTask(updatedTask);
+          setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
+          
+          setIsExtending(false);
+          setExtendForm({ date: '', reason: '' });
+          alert('Berhasil! Tenggat waktu telah diperpanjang dan riwayatnya telah dicatat di kolom Chat.');
+
+          // Broadcast Notif ke pembuat tugas (jika yang mengubah bukan yang buat)
+          if (String(selectedTask.assignedBy) !== String(currentUser.id)) {
+             await supabase.from('notifications').insert([{
+                userId: selectedTask.assignedBy,
+                type: 'system',
+                message: `🕒 ${currentUser.name} memperpanjang deadline tugas "${selectedTask.title}".`,
+                read_status: false,
+                time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+                taskId: selectedTask.id
+             }]);
+          }
+       } else {
+         alert("Gagal memperpanjang deadline: " + error.message);
+       }
+    } catch (err) {
+       alert("Gagal terhubung ke database server.");
+    }
   };
 
   // FUNGSI HAPUS PESAN
@@ -1033,7 +1170,9 @@ export default function TaskManagement() {
             maintenanceMode: data.maintenance_mode,
             maxUploadSize: data.max_upload_size,
             sessionTimeout: data.session_timeout,
-            strictMode: data.strict_mode
+            strictMode: data.strict_mode,
+            projectCodes: data.project_codes || '',
+            taskCodes: data.task_codes || ''
           };
           setSysConfig(mappedSettings);
           setConfigForm(mappedSettings); 
@@ -1046,27 +1185,34 @@ export default function TaskManagement() {
   }, []);
 
   useEffect(() => {
-    if (chatEndRef.current) chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
-  }, [selectedTask?.comments]);
+    if (chatEndRef.current) {
+      setTimeout(() => {
+        chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      }, 150); // Jeda agar scroll tidak nyangkut di atas
+    }
+  }, [selectedTask?.comments, selectedTask?.id, isChatOpen]);
 
   useEffect(() => {
-    const fetchInitialGlobalData = async () => {
-      try {
-        const { data, error } = await supabase.from('initial_users').select('*').neq('can_access_task', false);
-        if (data) {
-          const processedUsers = data.map(u => {
-            const nameParts = (u.name || 'User').trim().split(/\s+/);
-            const initials = nameParts.map(n => n[0]).join('').substring(0, 2).toUpperCase();
-            return { ...u, avatar: initials };
-          });
-          setUsers(processedUsers);
-        }
-      } catch (error) {
-        console.error('Gagal mengambil data users:', error);
-      }
-    };
-    fetchInitialGlobalData();
-  }, []);
+        const fetchInitialGlobalData = async () => {
+          try {
+            // Hapus pembatasan agar riwayat nama orang resign tetap aman di tugas lama
+            const { data, error } = await supabase.from('initial_users').select('*');
+            if (data) {
+              const processedUsers = data.map(u => {
+                const nameParts = (u.name || 'User').trim().split(/\s+/);
+                const initials = nameParts.map(n => n[0]).join('').substring(0, 2).toUpperCase();
+                // Deteksi otomatis jika karyawan Resign / Nonaktif dari HRD
+                const isResign = (u.status || '').toLowerCase() === 'resign' || (u.status || '').toLowerCase() === 'nonaktif' || u.can_access_task === false;
+                return { ...u, avatar: initials, isResign };
+              });
+              setUsers(processedUsers);
+            }
+          } catch (error) {
+            console.error('Gagal mengambil data users:', error);
+          }
+        };
+        fetchInitialGlobalData();
+      }, []);
 
   useEffect(() => {
     const fetchDivisions = async () => {
@@ -1169,6 +1315,27 @@ export default function TaskManagement() {
   const getAvatar = (id) => users.find(u => String(u.id) === String(id))?.avatar || '??';
   const getAssigneesNames = (assignedTo) => getAssigneesArray(assignedTo).map(id => getUserName(id)).filter(name => name !== 'Unknown').join(', ') || 'Belum Ada';
 
+  // State untuk memisahkan tab "Tugas Saya" dan "Monitoring Delegasi" di halaman Tugas
+  const [taskViewMode, setTaskViewMode] = useState('my_tasks'); // 'my_tasks' | 'monitoring'
+
+  // Fungsi Validasi: Hanya bernilai TRUE jika tugas benar-benar dikerjakan oleh targetUserId
+  // Jika targetUserId adalah pemberi tugas (assignedBy) kepada orang lain, maka bernilai FALSE (Hanya Monitoring)
+  const isTaskForUser = (task, targetUserId) => {
+    if (!task || !targetUserId) return false;
+    const assignees = getAssigneesArray(task.assignedTo).map(String);
+    const uid = String(targetUserId);
+    const creatorId = String(task.assignedBy);
+
+    // 1. User harus terdaftar di dalam assignedTo
+    if (!assignees.includes(uid)) return false;
+
+    // 2. Jika user adalah pembuat tugas (assignedBy), tapi tugas ini diberikan ke orang lain juga,
+    // maka user tersebut berstatus Pemberi Tugas (Monitoring), bukan pemilik beban tugas.
+    const hasOtherAssignees = assignees.some(id => id !== uid);
+    if (creatorId === uid && hasOtherAssignees) return false;
+
+    return true;
+  };
   
   const handleLogout = () => {
     localStorage.removeItem('syntegra_user_session');
@@ -1250,7 +1417,7 @@ export default function TaskManagement() {
       };
     } 
     else if (taskFormType === 'ticketing') {
-      const itUsers = users.filter(u => u.role === 'admin' || (u.division && u.division.toLowerCase() === 'it')).map(u => u.id);
+      const itUsers = users.filter(u => !u.isResign && (u.role === 'admin' || (u.division && u.division.toLowerCase() === 'it'))).map(u => u.id);
       
       if (itUsers.length === 0) {
         setIsSubmitting(false);
@@ -1268,7 +1435,7 @@ export default function TaskManagement() {
         dueDate: getNowStr(),
         status: 'pending', 
         comments: [],
-        attachments: []
+        attachments: cleaningPhotos
       };
     }
     else {
@@ -1277,16 +1444,19 @@ export default function TaskManagement() {
          setIsSubmitting(false);
          return alert("Pilih minimal satu anggota atau tim untuk didelegasikan!");
       }
+      const prefixTitle = (newTask.projectCode || newTask.taskCode) ? `[${newTask.projectCode || '-'}] [${newTask.taskCode || '-'}] ` : '';
+      const prefixDesc = (newTask.projectCode || newTask.taskCode) ? `📌 KODE PROJECT: ${newTask.projectCode || '-'}\n📌 KODE TUGAS: ${newTask.taskCode || '-'}\n\n` : '';
+
       taskData = {
-        title: newTask.title,
-        description: newTask.description,
+        title: prefixTitle + newTask.title,
+        description: prefixDesc + newTask.description,
         assignedTo: assignedUserIds,
         assignedBy: currentUser.id,
         priority: newTask.priority,
         dueDate: newTask.dueDate ? getLocalTimeWithOffset(new Date(newTask.dueDate)) : null, 
         status: 'pending',
         comments: [],
-        attachments: []
+        attachments: cleaningPhotos
       };
     }
 
@@ -1495,11 +1665,12 @@ export default function TaskManagement() {
           return setIsGeneratingPDF(false);
         }
         const opt = {
-          margin:       [10, 10, 15, 10], 
+          margin:       [10, 10, 12, 10], 
           filename:     `Executive_Summary_${new Date().toISOString().split('T')[0]}.pdf`,
           image:        { type: 'jpeg', quality: 0.98 },
-          html2canvas:  { scale: 2, useCORS: true },
-          jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' }
+          html2canvas:  { scale: 2, useCORS: true, logging: false, letterRendering: true, windowWidth: 794, scrollY: 0 },
+          jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' },
+          pagebreak:    { mode: ['css', 'legacy'], avoid: ['.pdf-no-break', 'tr'] }
         };
         await html2pdf().set(opt).from(element).save();
         setIsGeneratingPDF(false); 
@@ -1508,6 +1679,115 @@ export default function TaskManagement() {
         setIsGeneratingPDF(false); 
       }
     }, 800); 
+  };
+
+  const handleDownloadPDF = () => {
+    window.scrollTo(0, 0);
+    setIsGeneratingPDF(true);
+    setTimeout(async () => {
+      try {
+        const element = document.getElementById('report-pdf-content');
+        if (!element) {
+          alert('Gagal memproses: Elemen Laporan tidak ditemukan.');
+          return setIsGeneratingPDF(false);
+        }
+        const opt = {
+          margin:       [8, 10, 10, 10], 
+          filename:     `Laporan_Kinerja_${new Date().toISOString().split('T')[0]}.pdf`,
+          image:        { type: 'jpeg', quality: 0.98 },
+          html2canvas:  { scale: 2, useCORS: true, logging: false, letterRendering: true, windowWidth: 794, scrollX: 0, scrollY: 0 },
+          jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' },
+          pagebreak:    { mode: ['css', 'legacy'], avoid: ['.pdf-no-break'] }
+        };
+        await html2pdf().set(opt).from(element).save();
+        setIsGeneratingPDF(false); 
+      } catch (error) {
+        console.error("Error:", error);
+        setIsGeneratingPDF(false); 
+      }
+    }, 800); 
+  };
+
+  const [isGeneratingSinglePDF, setIsGeneratingSinglePDF] = useState(false);
+  const [pdfTaskImages, setPdfTaskImages] = useState({});
+
+  const isImageFile = (file) => {
+    if (!file) return false;
+    const type = String(file.type || '').toLowerCase();
+    const name = String(file.name || '').toLowerCase();
+    const url = String(file.url || '').toLowerCase().split('?')[0];
+    const exts = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
+    return type.startsWith('image/') || exts.some(ext => name.endsWith(ext) || url.endsWith(ext));
+  };
+
+  const handleDownloadSingleTaskPDF = async () => {
+    if (!selectedTask) return;
+    setIsGeneratingPDF(true);
+    setIsGeneratingSinglePDF(true);
+
+    // 1. Konversi foto lampiran ke Base64 agar 100% tampil di PDF
+    const imageAttachments = (selectedTask.attachments || []).filter(isImageFile);
+
+    const loadedImages = {};
+    for (const img of imageAttachments) {
+      try {
+        let blob = null;
+        if (img.url && img.url.includes('/task-attachments/')) {
+          const storageFileName = img.url.split('/task-attachments/')[1]?.split('?')[0];
+          if (storageFileName) {
+            const { data, error } = await supabase.storage.from('task-attachments').download(decodeURIComponent(storageFileName));
+            if (!error && data) blob = data;
+          }
+        }
+        if (!blob && img.url) {
+          const response = await fetch(img.url, { mode: 'cors' });
+          if (response.ok) blob = await response.blob();
+        }
+        if (blob) {
+          const base64 = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(reader.result);
+            reader.onerror = () => resolve(img.url);
+            reader.readAsDataURL(blob);
+          });
+          loadedImages[img.id || img.url] = base64;
+        } else {
+          loadedImages[img.id || img.url] = img.url;
+        }
+      } catch (err) {
+        loadedImages[img.id || img.url] = img.url;
+      }
+    }
+    setPdfTaskImages(loadedImages);
+
+    // 2. Scroll ke atas & cetak dokumen A4
+    window.scrollTo(0, 0);
+    setTimeout(async () => {
+      try {
+        const element = document.getElementById('single-task-pdf-content');
+        if (!element) {
+          alert('Gagal memproses: Template PDF tidak ditemukan.');
+          setIsGeneratingSinglePDF(false);
+          setIsGeneratingPDF(false);
+          return;
+        }
+        const opt = {
+          margin:       [8, 10, 10, 10],
+          filename:     `Laporan_Pekerjaan.pdf`,
+          image:        { type: 'jpeg', quality: 0.98 },
+          html2canvas:  { scale: 2, useCORS: true, allowTaint: true, logging: false, letterRendering: true, windowWidth: 794, scrollX: 0, scrollY: 0 },
+          jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' },
+          pagebreak:    { mode: ['css', 'legacy'], avoid: ['.pdf-no-break'] }
+        };
+        await html2pdf().set(opt).from(element).save();
+      } catch (error) {
+        console.error('Error:', error);
+        alert('Gagal membuat PDF: ' + error.message);
+      } finally {
+        setIsGeneratingSinglePDF(false);
+        setIsGeneratingPDF(false);
+      }
+    }, 700);
   };
 
   const handleDownloadTemplateCSV = () => {
@@ -1620,13 +1900,13 @@ export default function TaskManagement() {
     } catch (err) { alert("Gagal terhubung ke server database."); }
   };
 
-  if (!currentUser) {
-    return <div className="min-h-screen w-full flex items-center justify-center bg-slate-50"><div className="animate-spin w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full"></div></div>;
-  }
-
   // ==========================================
   // LOGIKA HAK AKSES TINGKAT LANJUT (OCCUPATION)
   // ==========================================
+  if (!currentUser) {
+    return <div className="min-h-screen w-full flex items-center justify-center bg-slate-50"><div className="animate-spin w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full"></div></div>;
+  }
+  
   const safeTasks = Array.isArray(tasks) ? tasks : [];
   
   const myTasks = safeTasks.filter(t => {
@@ -1665,14 +1945,27 @@ export default function TaskManagement() {
          assigneesData.some(u => allowedCustom.includes(u.division) || allowedCustom.includes(getDepartment(u.division)))
       );
 
-      // Gabungkan semua izin
-      if (isMyDivision || isMyDepartment || hasCustomAccess) return true;
+      // Gabungkan semua izin (Dengan pengamanan ekstra untuk level Staff)
+      if (currentUser.role === 'staff') {
+         // Staff HANYA diizinkan melihat tugas dari divisi yang spesifik sama dengannya
+         if (isMyDivision) return true;
+      } else {
+         // Manager / Direksi bebas melihat seluruh Departemennya dan akses silang tambahan
+         if (isMyDivision || isMyDepartment || hasCustomAccess) return true; 
+      }
     }
 
     return isMyOwnTask;
   });
 
-  const activeTasks = myTasks;
+  // Hanya tugas milik sendiri & tugas yang diberikan kepada saya (TIDAK termasuk tugas yang didelegasikan ke orang lain)
+  const myOwnTasks = safeTasks.filter(t => isTaskForUser(t, currentUser.id));
+
+  // Tugas yang saya berikan ke orang lain / pantauan divisi (Hanya untuk Monitoring)
+  const monitoredTasks = myTasks.filter(t => !isTaskForUser(t, currentUser.id));
+
+  // Gunakan myOwnTasks untuk status, jumlah tugas, dan KPI pribadi
+  const activeTasks = myOwnTasks;
   const isHelpdeskViewer = currentUser?.division?.toLowerCase() === 'it' || ['admin', 'direksi', 'manager'].includes(currentUser?.role) || currentUser?.tm_helpdesk_viewer;
   const urgentTasks = activeTasks.filter(t => {
     if (t.status === 'done') return false; 
@@ -1772,6 +2065,13 @@ export default function TaskManagement() {
                 {isSidebarOpen && <span className="ml-3 whitespace-nowrap">Laporan & Cetak</span>}
               </button>
             )}
+
+            {(currentUser.role === 'admin' || currentUser.role === 'direksi' || currentUser.role === 'manager' || currentUser.tm_print_reports) && (
+              <button type="button" title="History KPI" onClick={() => alert("Menu Riwayat KPI akan aktif. Data bulan ini akan diarsipkan ke mari secara otomatis pada akhir bulan untuk evaluasi HRD.")} className={`w-full flex items-center ${isSidebarOpen ? 'justify-start px-4' : 'justify-center px-0'} py-3 rounded-xl text-sm font-bold transition-all text-slate-500 hover:bg-slate-50`}>
+                <BarChart3 className="w-5 h-5 shrink-0" /> 
+                {isSidebarOpen && <span className="ml-3 whitespace-nowrap">History KPI</span>}
+              </button>
+            )}
             
             {(currentUser.role === 'admin' || currentUser.role === 'direksi' || currentUser.role === 'manager' || currentUser.tm_monitor_division) && (
               <div className={`pt-4 border-t border-slate-100 mt-4 ${!isSidebarOpen && 'flex flex-col items-center'}`}>
@@ -1787,23 +2087,46 @@ export default function TaskManagement() {
                   {isSidebarOpen && (isDivMenuOpen ? <ChevronDown className="w-4 h-4 shrink-0"/> : <ChevronRight className="w-4 h-4 shrink-0"/>)}
                 </button>
                 
-                {/* LIST DIVISI */}
-                <div className={`transition-all duration-300 ${isDivMenuOpen && isSidebarOpen ? 'max-h-[400px] overflow-y-auto custom-scrollbar mt-2' : 'max-h-0 overflow-hidden'}`}>
-                  <div className="relative -top-5 flex justify-center w-16 shrink-0 z-[60]">
-                 <button type="button" 
-                   onClick={(e) => { 
-                     e.preventDefault();
-                     if (activeTab === 'admin_users') {
-                        setIsUserModalOpen(true); 
-                     } else {
-                        const mode = (currentUser?.role !== 'staff' || currentUser?.tm_assign_tasks) ? 'delegate' : 'personal';
-                        handleOpenTaskModal('regular', mode); 
-                     }
-                   }} 
-                   className="bg-blue-600 text-white w-14 h-14 rounded-full flex items-center justify-center shadow-[0_8px_20px_rgba(79,70,229,0.35)] border-4 border-slate-50 transform transition-transform hover:scale-105 active:scale-95 cursor-pointer">
-                   {activeTab === 'admin_users' ? <UserPlus className="w-6 h-6 pointer-events-none" /> : <Plus className="w-7 h-7 pointer-events-none" strokeWidth={3} />}
-                 </button>
-              </div>
+                {/* LIST DIVISI (TREE STRUCTURE) */}
+                <div className={`transition-all duration-300 ${isDivMenuOpen && isSidebarOpen ? 'max-h-[600px] overflow-y-auto custom-scrollbar mt-2' : 'max-h-0 overflow-hidden'}`}>
+                  <div className="ml-5 pl-3 border-l-2 border-slate-100 space-y-1.5 py-1 pr-1">
+                    <button type="button" onClick={() => { navigateTo('division'); setSelectedDivision('Semua Divisi'); }} className={`w-full text-left px-3 py-2 rounded-lg text-xs md:text-sm transition-all whitespace-nowrap ${selectedDivision === 'Semua Divisi' && activeTab === 'division' ? 'text-blue-700 bg-blue-50 font-black' : 'text-slate-500 hover:bg-slate-50 font-bold'}`}>Semua Pantauan Tim</button>
+                    
+                    {departments.filter(dept => {
+                       if (currentUser?.role === 'admin' || currentUser?.tm_access_all_tasks) return true;
+                       const getDept = (divName) => { const d = divisions.find(x => x.name === divName); return d ? d.department_name : divName; };
+                       const myDept = getDept(currentUser?.division);
+                       const allowedCustom = currentUser?.accessible_divisions || [];
+                       if (currentUser?.role === 'staff') return dept === myDept; 
+                       return dept === myDept || allowedCustom.includes(dept) || divisions.some(d => d.department_name === dept && allowedCustom.includes(d.name));
+                    }).map(dept => {
+                       const isOpen = sidebarDeptsOpen[dept];
+                       // Cari divisi yang boleh dilihat user di departemen ini
+                       const deptDivs = divisions.filter(d => d.department_name === dept && (
+                           currentUser?.role === 'admin' || currentUser?.tm_access_all_tasks || 
+                           (currentUser?.role === 'staff' ? d.name === currentUser?.division : true) 
+                       ));
+
+                       if (deptDivs.length === 0) return null;
+
+                       return (
+                         <div key={dept} className="mt-1">
+                           {/* HEADER DEPARTEMEN */}
+                           <button type="button" onClick={() => setSidebarDeptsOpen(p => ({...p, [dept]: !p[dept]}))} className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-[10px] font-black text-slate-700 hover:bg-slate-100 transition-colors uppercase tracking-widest border border-transparent hover:border-slate-200">
+                             <span className="flex items-center gap-2 truncate"><Building size={12} className="text-blue-500 shrink-0"/> {dept}</span>
+                             {isOpen ? <ChevronDown size={14} className="shrink-0 text-slate-400"/> : <ChevronRight size={14} className="shrink-0 text-slate-400"/>}
+                           </button>
+                           
+                           {/* ANAK DIVISI */}
+                           <div className={`ml-4 pl-3 border-l-2 border-slate-200 mt-1 space-y-1 transition-all duration-300 ${isOpen ? 'block' : 'hidden'}`}>
+                             {deptDivs.map(div => (
+                                <button type="button" key={div.name} onClick={() => { navigateTo('division'); setSelectedDivision(div.name); }} className={`w-full text-left px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap ${selectedDivision === div.name && activeTab === 'division' ? 'text-blue-700 bg-blue-50 font-black shadow-sm' : 'text-slate-500 hover:bg-slate-50 font-bold'}`}>{div.name}</button>
+                             ))}
+                           </div>
+                         </div>
+                       )
+                    })}
+                  </div>
                 </div>
               </div>
             )}
@@ -2044,16 +2367,17 @@ export default function TaskManagement() {
                       highPriorityTasksList.push(t);
                    }
 
+                   const hasDue = !!t.dueDate;
                    if (t.status === 'done') {
-                      if (t.completed_at && t.completed_at > t.dueDate) doneLateExec++;
+                      if (hasDue && t.completed_at && t.completed_at > t.dueDate) doneLateExec++;
                       else doneOnTimeExec++;
                    } else if (t.status === 'laporan-cleaning') {
                       doneOnTimeExec++; // Laporan OB dihitung tepat waktu
                    } else if (t.status === 'pending') {
-                      if (t.dueDate < nowStrExec) overdueExec++;
+                      if (hasDue && t.dueDate < nowStrExec) overdueExec++;
                       else pendingExec++;
                    } else {
-                      if (t.dueDate < nowStrExec) overdueExec++;
+                      if (hasDue && t.dueDate < nowStrExec) overdueExec++;
                       else progressExec++;
                    }
                 });
@@ -2299,22 +2623,22 @@ export default function TaskManagement() {
                     </h3>
                   </div>
                   <div className="flex gap-4 overflow-x-auto pb-2 px-1 custom-scrollbar">
-                    {urgentTasks.map(task => {
+                    {urgentTasks.map(t => {
                        const nowLocalStr = getNowStr();
-                       const isOverdue = task.dueDate < nowLocalStr && task.status !== 'done' && task.status !== 'laporan-cleaning';
+                       const isOverdue = t.dueDate < nowLocalStr && t.status !== 'done' && t.status !== 'laporan-cleaning';
                        return (
-                         <div key={task.id} onClick={() => handleOpenTaskDetail(task)} className={`min-w-[280px] md:min-w-[320px] p-4 rounded-[1.5rem] border-2 shadow-md cursor-pointer transition-all active:scale-95 bg-white ${isOverdue ? 'border-red-200' : 'border-orange-200'}`}>
+                         <div key={t.id} onClick={() => handleOpenTaskDetail(t)} className={`min-w-[280px] md:min-w-[320px] p-4 rounded-[1.5rem] border-2 shadow-md cursor-pointer transition-all active:scale-95 bg-white ${isOverdue ? 'border-red-200' : 'border-orange-200'}`}>
                             <div className="flex justify-between items-start mb-3">
                               <span className={`px-2 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider ${isOverdue ? 'bg-red-600 text-white' : 'bg-orange-100 text-orange-700'}`}>
                                 {isOverdue ? 'Sudah Lewat Deadline' : 'Mendekati Deadline'}
                               </span>
-                              <Badge type={task.priority}>{task.priority}</Badge>
+                              <Badge type={t.priority}>{t.priority}</Badge>
                             </div>
-                            <h4 className="text-sm font-black text-slate-800 line-clamp-1 mb-2">{task.title}</h4>
+                            <h4 className="text-sm font-black text-slate-800 line-clamp-1 mb-2">{t.title}</h4>
                             <div className="flex items-center justify-between mt-4 pt-3 border-t border-slate-50">
                                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
                                  <Clock className={`w-3.5 h-3.5 ${isOverdue ? 'text-red-500' : 'text-orange-500'}`} />
-                                 {formatDateTime(task.dueDate)}
+                                 {formatDateTime(t.dueDate)}
                                </div>
                                <span className="text-[10px] font-bold text-blue-500">Klik Detail &rarr;</span>
                             </div>
@@ -2340,24 +2664,170 @@ export default function TaskManagement() {
                 ))}
               </div>
 
+              {/* === TABEL LEADERBOARD KPI KARYAWAN (RUMUS KEADILAN) === */}
+              {(currentUser.role === 'admin' || currentUser.role === 'direksi' || currentUser.role === 'manager' || currentUser.tm_monitor_division) && (() => {
+                 const staffKpiData = users.filter(u => {
+                    if (u.isResign) return false; 
+                    if (u.role === 'admin' || u.role === 'direksi') return false; 
+                    if (['admin', 'direksi'].includes(currentUser.role) || currentUser.tm_access_all_tasks) return true;
+                    
+                    const getDept = (divName) => { const d = divisions.find(x => x.name === divName); return d ? d.department_name : divName; };
+                    const myDept = getDept(currentUser.division);
+                    const uDept = getDept(u.division);
+                    const allowedCustom = currentUser.accessible_divisions || [];
+                    
+                    return (uDept === myDept || u.division === currentUser.division || allowedCustom.includes(uDept) || allowedCustom.includes(u.division));
+                 }).map(u => {
+                    // Filter hanya tugas milik karyawan tersebut (Tugas yang ia berikan ke orang lain tidak dihitung ke KPI-nya)
+                    const uTasks = tasks.filter(t => {
+                        if (!isTaskForUser(t, u.id)) return false;
+                        if (kpiFilterMonth && (!t.dueDate || !t.dueDate.startsWith(kpiFilterMonth))) return false;
+                        return true;
+                    });
+                    
+                    let uPending = 0, uProgress = 0, uOnTime = 0, uLate = 0, uOverdue = 0;
+                    const now = getNowStr();
+                    
+                    uTasks.forEach(t => {
+                        const hasDue = !!t.dueDate;
+                        if (t.status === 'done') {
+                            if (hasDue && t.completed_at && t.completed_at > t.dueDate) uLate++; else uOnTime++;
+                        } else if (t.status === 'laporan-cleaning') {
+                            uOnTime++;
+                        } else if (t.status === 'pending') {
+                            if (hasDue && t.dueDate < now) uOverdue++; else uPending++;
+                        } else {
+                            if (hasDue && t.dueDate < now) uOverdue++; else uProgress++;
+                        }
+                    });
+                    
+                    const totalTugas = uTasks.length;
+                    
+                    // RUMUS KEADILAN: Menilai Kuantitas (Poin) & Kualitas (%)
+                    const totalPoin = (uOnTime * 10) + (uLate * 5) - (uOverdue * 5);
+                    const totalMaxPoin = (uOnTime + uLate + uOverdue) * 10 || 1; 
+                    let persentaseKualitas = Math.round((totalPoin / totalMaxPoin) * 100);
+                    if (persentaseKualitas < 0) persentaseKualitas = 0;
+                    if (totalTugas === 0) persentaseKualitas = 0;
+
+                    return { ...u, uPending, uProgress, uOnTime, uLate, uOverdue, totalTugas, totalPoin, persentaseKualitas };
+                 }).sort((a, b) => b.totalPoin - a.totalPoin); 
+
+                 return (
+                   <div className="bg-white rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden w-full mb-8 relative">
+                      <div className="p-5 md:p-6 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-50">
+                        <div>
+                           <h3 className="font-black text-sm md:text-base text-slate-800 flex items-center gap-2"><BarChart3 className="w-5 h-5 text-indigo-600"/> Papan Peringkat KPI ({kpiFilterMonth ? `Periode ${kpiFilterMonth}` : 'Semua Waktu'})</h3>
+                           <p className="text-[10px] text-slate-500 font-bold mt-1 tracking-wide">Poin Produktivitas Adil: Tepat Wkt <span className="text-emerald-600">(+10)</span>, Telat <span className="text-amber-500">(+5)</span>, Overdue <span className="text-red-500">(-5)</span></p>
+                        </div>
+                        <div className="flex flex-col md:flex-row md:items-center gap-2 shrink-0">
+                           <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Filter Periode:</span>
+                           <div className="flex items-center gap-2">
+                              <input type="month" value={kpiFilterMonth} onChange={(e) => setKpiFilterMonth(e.target.value)} className="px-3 py-2 md:py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-600 focus:outline-none focus:border-indigo-500 shadow-sm" />
+                              {kpiFilterMonth && <button onClick={() => setKpiFilterMonth('')} className="text-xs font-bold text-red-500 hover:bg-red-50 px-3 py-2 md:py-1.5 rounded-lg transition-colors border border-red-200 bg-white">Reset</button>}
+                           </div>
+                        </div>
+                      </div>
+                      
+                      <div className={`overflow-x-auto custom-scrollbar relative ${showAllKpi ? 'pb-4' : 'pb-0'}`}>
+                        <table className="w-full text-left border-collapse min-w-[1100px]">
+                          <thead>
+                            <tr className="bg-white text-[9px] uppercase tracking-widest font-black text-slate-400 border-b border-slate-100">
+                               <th className="p-4 w-12 text-center">Rank</th>
+                               <th className="p-4 w-56">Karyawan & NIK</th>
+                               <th className="p-4 w-48">Departemen (Div)</th>
+                               <th className="p-4 text-center bg-slate-50 text-slate-700">Total Kerja</th>
+                               <th className="p-4 text-center text-slate-500">Pending</th>
+                               <th className="p-4 text-center text-blue-500">Progress</th>
+                               <th className="p-4 text-center text-emerald-500">Tepat Wkt</th>
+                               <th className="p-4 text-center text-amber-500">Telat Sls</th>
+                               <th className="p-4 text-center text-red-500">Overdue</th>
+                               <th className="p-4 text-center bg-indigo-50 border-l border-indigo-100 text-indigo-700 w-40">Skor Kinerja</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                             {staffKpiData.slice(0, showAllKpi ? staffKpiData.length : 11).map((staff, idx) => {
+                               const isBlurred = !showAllKpi && idx === 10;
+                               return (
+                               <tr key={staff.id} className={`border-b border-slate-50 transition-all duration-300 ${isBlurred ? 'blur-[3px] opacity-40 select-none pointer-events-none' : 'hover:bg-slate-50'}`}>
+                                  <td className="p-4 text-center">
+                                    <div className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center font-black text-[10px] shadow-sm ${idx === 0 ? 'bg-yellow-400 text-slate-900 border-2 border-yellow-200' : idx === 1 ? 'bg-slate-300 text-slate-800' : idx === 2 ? 'bg-orange-300 text-orange-900' : 'bg-slate-100 text-slate-500'}`}>{idx + 1}</div>
+                                  </td>
+                                  <td className="p-4">
+                                     <p className="font-black text-slate-800 text-xs truncate">{staff.name}</p>
+                                     <p className="text-[9px] font-bold text-slate-400 mt-1 uppercase tracking-wider">NIK: {staff.nik || '-'}</p>
+                                  </td>
+                                  <td className="p-4">
+                                     <p className="font-bold text-slate-700 text-[10px] uppercase truncate">{getDepartment(staff.division)}</p>
+                                     <p className="text-[9px] font-bold text-slate-400 mt-1 truncate">({staff.division})</p>
+                                  </td>
+                                  <td className="p-4 text-center font-black text-slate-800 bg-slate-50/50">{staff.totalTugas}</td>
+                                  <td className="p-4 text-center font-bold text-slate-500">{staff.uPending}</td>
+                                  <td className="p-4 text-center font-bold text-blue-600">{staff.uProgress}</td>
+                                  <td className="p-4 text-center font-black text-emerald-600">{staff.uOnTime}</td>
+                                  <td className="p-4 text-center font-bold text-amber-600">{staff.uLate}</td>
+                                  <td className="p-4 text-center font-black text-red-600">{staff.uOverdue}</td>
+                                  <td className="p-4 text-center bg-indigo-50/50 border-l border-indigo-100">
+                                     <p className="font-black text-indigo-700 text-lg leading-none mb-1">{staff.totalPoin}</p>
+                                     {staff.totalTugas === 0 ? (
+                                        <Badge type="pending">N/A (Belum Ada Data)</Badge>
+                                     ) : (
+                                        <Badge type={staff.persentaseKualitas >= 80 ? 'done' : staff.persentaseKualitas >= 50 ? 'waiting-approval' : 'overdue'}>Kual: {staff.persentaseKualitas}%</Badge>
+                                     )}
+                                  </td>
+                               </tr>
+                             )})}
+                             {staffKpiData.length === 0 && <tr><td colSpan="10" className="p-8 text-center text-xs font-bold text-slate-400">Belum ada aktivitas tugas dari tim bulan ini.</td></tr>}
+                          </tbody>
+                        </table>
+
+                        {/* --- TOMBOL OVERLAY TAMPILKAN SELURUH (BLUR EFFECT) --- */}
+                        {!showAllKpi && staffKpiData.length > 10 && (
+                           <div className="absolute bottom-0 left-0 w-full h-32 bg-gradient-to-t from-white via-white/80 to-transparent flex items-end justify-center pb-6 z-10 pointer-events-none">
+                              <button 
+                                onClick={() => setShowAllKpi(true)} 
+                                className="pointer-events-auto bg-white/90 backdrop-blur-md border border-indigo-200 text-indigo-700 font-black px-6 py-2.5 rounded-full shadow-[0_8px_30px_rgba(79,70,229,0.15)] hover:bg-indigo-50 hover:text-indigo-800 hover:scale-105 active:scale-95 transition-all text-xs flex items-center gap-2"
+                              >
+                                 <ChevronDown className="w-4 h-4"/> Tampilkan Seluruh Peringkat ({staffKpiData.length} Karyawan)
+                              </button>
+                           </div>
+                        )}
+
+                      </div>
+
+                      {/* --- TOMBOL TUTUP/COLLAPSE JIKA SEDANG EXTEND --- */}
+                      {showAllKpi && staffKpiData.length > 10 && (
+                         <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-center">
+                            <button 
+                              onClick={() => setShowAllKpi(false)} 
+                              className="bg-white border border-slate-300 text-slate-600 font-black px-6 py-2 rounded-full shadow-sm hover:bg-slate-100 transition-all text-xs flex items-center gap-2"
+                            >
+                               <ChevronDown className="w-4 h-4 rotate-180"/> Sembunyikan Peringkat
+                            </button>
+                         </div>
+                      )}
+                   </div>
+                 );
+              })()}
+
               <div className="bg-white rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden w-full">
                 <div className="p-5 md:p-6 border-b border-slate-100 flex justify-between items-center">
                   <h3 className="font-black text-base md:text-lg text-slate-800">Semua Aktivitas</h3>
                   <button onClick={() => navigateTo('tasks')} className="text-xs font-bold text-blue-600">Lihat Semua</button>
                 </div>
                 <div className="p-2 md:p-4 mb-5">
-                  {activeTasks.slice(0, 5).map((task) => (
-                    <div key={task.id} onClick={() => handleOpenTaskDetail(task)} className="flex items-center justify-between p-3 md:p-4 hover:bg-slate-50 rounded-2xl cursor-pointer border border-transparent">
+                  {activeTasks.slice(0, 5).map((t) => (
+                    <div key={t.id} onClick={() => handleOpenTaskDetail(t)} className="flex items-center justify-between p-3 md:p-4 hover:bg-slate-50 rounded-2xl cursor-pointer border border-transparent">
                       <div className="flex items-center gap-4">
-                        <div className={`w-12 h-12 rounded-[1rem] flex items-center justify-center shrink-0 shadow-sm ${task.status === 'done' ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-100 text-slate-500'}`}>
-                          {task.status === 'done' ? <CheckCircle2 className="w-6 h-6" /> : <FileText className="w-6 h-6" />}
+                        <div className={`w-12 h-12 rounded-[1rem] flex items-center justify-center shrink-0 shadow-sm ${t.status === 'done' ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-100 text-slate-500'}`}>
+                          {t.status === 'done' ? <CheckCircle2 className="w-6 h-6" /> : <FileText className="w-6 h-6" />}
                         </div>
                         <div>
-                          <h4 className="text-sm font-black text-slate-800 line-clamp-1">{task.title}</h4>
-                          <p className="text-[10px] font-bold text-slate-400 mt-1 uppercase tracking-tight">Deadline: {formatDateTime(task.dueDate)}</p>
+                          <h4 className="text-sm font-black text-slate-800 line-clamp-1">{t.title}</h4>
+                          <p className="text-[10px] font-bold text-slate-400 mt-1 uppercase tracking-tight">Deadline: {formatDateTime(t.dueDate)}</p>
                         </div>
                       </div>
-                      <Badge type={task.status}>{task.status.replace('-', ' ')}</Badge>
+                      <Badge type={t.status}>{t.status.replace('-', ' ')}</Badge>
                     </div>
                   ))}
                 </div>
@@ -2423,10 +2893,32 @@ export default function TaskManagement() {
                </div>
 
                {/* KANBAN BOARD GROUPED BY DATE */}
-               <div className="min-h-[60vh]">
+               {/* PILIHAN MODE: TUGAS SAYA VS MONITORING DELEGASI */}
+                <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl shadow-sm border border-slate-200/60 w-fit">
+                  <button
+                    type="button"
+                    onClick={() => setTaskViewMode('my_tasks')}
+                    className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 ${taskViewMode === 'my_tasks' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'}`}
+                  >
+                    <CheckSquare className="w-4 h-4" /> Tugas Saya ({myOwnTasks.filter(t => !(isHelpdeskViewer && t.title?.startsWith('[TIKET IT]'))).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTaskViewMode('monitoring')}
+                    className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 ${taskViewMode === 'monitoring' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'}`}
+                  >
+                    <Users className="w-4 h-4" /> Monitoring Delegasi / Tim ({monitoredTasks.filter(t => !(isHelpdeskViewer && t.title?.startsWith('[TIKET IT]'))).length})
+                  </button>
+                </div>
+
+                {/* KANBAN BOARD GROUPED BY DATE */}
+                <div className="min-h-[60vh]">
                   {(() => {
-                     // Filter Tugas
-                     const filteredKanbanTasks = myTasks.filter(t => {
+                      // Gunakan sumber data sesuai tab (Tugas Saya vs Monitoring)
+                      const baseKanbanTasks = taskViewMode === 'my_tasks' ? myOwnTasks : monitoredTasks;
+
+                      // Filter Tugas
+                      const filteredKanbanTasks = baseKanbanTasks.filter(t => {
                         if (isHelpdeskViewer && t.title && t.title.startsWith('[TIKET IT]')) return false;
                         if (taskSearchQuery) {
                           const query = taskSearchQuery.toLowerCase();
@@ -2596,30 +3088,30 @@ export default function TaskManagement() {
                     }
                     if (taskFilterMonth && !t.dueDate.startsWith(taskFilterMonth)) return false;
                     return true;
-                  }).map(task => {
+                  }).map(t => {
                     const nowLocalStr = getNowStr();
-                    const isOverdue = task.dueDate < nowLocalStr && task.status !== 'done';
-                    const assigneesArr = getAssigneesArray(task.assignedTo);
+                    const isOverdue = t.dueDate < nowLocalStr && t.status !== 'done';
+                    const assigneesArr = getAssigneesArray(t.assignedTo);
                     
                     return (  
-                      <div key={task.id} onClick={() => handleOpenTaskDetail(task)} className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 md:p-4 hover:bg-purple-50/30 rounded-2xl cursor-pointer transition-colors border border-transparent hover:border-purple-100 gap-4">
+                      <div key={t.id} onClick={() => handleOpenTaskDetail(t)} className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 md:p-4 hover:bg-purple-50/30 rounded-2xl cursor-pointer transition-colors border border-transparent hover:border-purple-100 gap-4">
                         <div className="flex items-center gap-4 min-w-0">
-                          <div className={`w-12 h-12 md:w-14 md:h-14 rounded-2xl flex items-center justify-center shrink-0 shadow-sm border border-white ${isOverdue ? 'bg-red-100 text-red-600' : task.status === 'done' ? 'bg-emerald-100 text-emerald-600' : 'bg-purple-100 text-purple-600'}`}>
-                            {task.status === 'done' ? <CheckCircle2 className="w-6 h-6" /> : isOverdue ? <AlertCircle className="w-6 h-6"/> : <MonitorSmartphone className="w-6 h-6" />}
+                          <div className={`w-12 h-12 md:w-14 md:h-14 rounded-2xl flex items-center justify-center shrink-0 shadow-sm border border-white ${isOverdue ? 'bg-red-100 text-red-600' : t.status === 'done' ? 'bg-emerald-100 text-emerald-600' : 'bg-purple-100 text-purple-600'}`}>
+                            {t.status === 'done' ? <CheckCircle2 className="w-6 h-6" /> : isOverdue ? <AlertCircle className="w-6 h-6"/> : <Activity className="w-6 h-6" />}
                           </div>
                           <div className="min-w-0 flex-1">
-                            <h4 className="text-sm md:text-base font-black text-slate-800 line-clamp-1 mb-1">{task.title.replace('[TIKET IT] ', '')}</h4>
+                            <h4 className="text-sm md:text-base font-black text-slate-800 line-clamp-1 mb-1">{t.title.replace('[TIKET IT] ', '')}</h4>
                             <div className="flex items-center gap-2 text-[10px] md:text-xs font-bold text-slate-400">
-                              <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5"/> {formatDateTime(task.dueDate)}</span>
+                              <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5"/> {formatDateTime(t.dueDate)}</span>
                               <span>•</span>
-                              <span className="truncate">Pelapor: {getUserName(task.assignedBy)}</span>
+                              <span className="truncate">Pelapor: {getUserName(t.assignedBy)}</span>
                             </div>
                           </div>
                         </div>
 
                         <div className="flex flex-row sm:flex-col items-center sm:items-end gap-2 shrink-0 pl-16 sm:pl-0">
                           {isOverdue && <span className="text-[9px] font-black text-white bg-red-600 px-2 py-1 rounded-md uppercase tracking-wider shadow-sm">Overdue</span>}
-                          {!isOverdue && <Badge type={task.status}>{task.status.replace('-', ' ')}</Badge>}
+                          {!isOverdue && <Badge type={t.status}>{t.status.replace('-', ' ')}</Badge>}
                           <div className="hidden sm:flex -space-x-2 mt-1">
                             {assigneesArr.slice(0,3).map(id => <div key={id} title={getUserName(id)} className="w-6 h-6 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center font-black text-[9px] border-2 border-white relative z-10">{getAvatar(id)}</div>)}
                             {assigneesArr.length > 3 && <div className="w-6 h-6 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center font-black text-[9px] border-2 border-white relative z-0">+{assigneesArr.length - 3}</div>}
@@ -2636,7 +3128,14 @@ export default function TaskManagement() {
 
           {/* TAB: LAPORAN */}
           {activeTab === 'laporan' && (
-            <div className="space-y-4 md:space-y-6 animate-in fade-in duration-300 print:space-y-0">
+            <div className="space-y-4 md:space-y-6 animate-in fade-in duration-300 print:space-y-0 pb-24 md:pb-0">
+              {/* Notifikasi khusus HP */}
+              <div className="md:hidden bg-blue-50 border border-blue-200 p-4 rounded-2xl mb-4 shadow-sm text-center">
+                 <Printer className="w-8 h-8 text-blue-500 mx-auto mb-2" />
+                 <h4 className="text-blue-800 font-black text-sm">Mode Cetak Aktif</h4>
+                 <p className="text-blue-600 font-medium text-[10px] mt-1">Disarankan mengunduh PDF melalui perangkat Komputer/Laptop untuk hasil terbaik.</p>
+              </div>
+
               <Card className="p-3 md:p-4 mb-3 md:mb-4 bg-white border-blue-200 border-2 shadow-sm print:hidden">
                 <div className="flex flex-col md:flex-row gap-4 items-start md:items-end justify-between">
                   <div className="w-full md:w-1/2">
@@ -2652,7 +3151,12 @@ export default function TaskManagement() {
                       <h3 className="font-black text-sm md:text-base text-slate-800 mb-3 md:mb-4 flex items-center gap-2"><Users className="w-4 h-4 md:w-5 md:h-5 text-blue-500"/> Pilih Laporan Karyawan</h3>
                       <select value={reportTargetUserId} onChange={(e) => setReportTargetUserId(e.target.value)} className="w-full px-3 py-2 md:px-4 md:py-3 border border-slate-300 flex items-center rounded-xl font-bold text-sm md:text-base text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer shadow-sm">
                          <option value="ALL">-- CETAK LAPORAN SEMUA KARYAWAN --</option>
-                         {users.filter(u => (u.role === 'staff' || u.role === 'manager') && (currentUser.role === 'admin' || currentUser.tm_access_all_tasks || currentUser.crossDivision || (currentUser.role === 'direksi' && (currentUser.accessible_divisions || []).includes(u.division)) || u.division === currentUser.division)).map(u => (
+                         {users.filter(u => {
+                            if (u.isResign) return false; // Sembunyikan dari pilihan Laporan
+                            if (u.role === 'admin' || u.role === 'direksi') return false; // Abaikan level atas
+                            if (['admin', 'direksi', 'manager'].includes(currentUser.role) || currentUser.tm_access_all_tasks || currentUser.tm_print_reports) return true;
+                            return u.division === currentUser.division;
+                         }).map(u => (
                            <option key={u.id} value={u.id}>{u.name} - {u.role.toUpperCase()} (Divisi {u.division})</option>
                          ))}
                       </select>
@@ -2679,7 +3183,7 @@ export default function TaskManagement() {
                    </div>
                 );
 
-                let targetTasks = isGlobalMode ? tasks : tasks.filter(t => getAssigneesArray(t.assignedTo).includes(targetUser.id));
+                let targetTasks = isGlobalMode ? tasks : tasks.filter(t => isTaskForUser(t, targetUser.id));
                 if (reportFilterMonth) {
                   targetTasks = targetTasks.filter(t => t.dueDate.startsWith(reportFilterMonth));
                 }
@@ -2690,8 +3194,9 @@ export default function TaskManagement() {
                 let tDoneLate = 0;
 
                 targetTasks.forEach(t => {
+                  const hasDue = !!t.dueDate;
                   if (t.status === 'done') {
-                    if (t.completed_at && t.completed_at > t.dueDate) {
+                    if (hasDue && t.completed_at && t.completed_at > t.dueDate) {
                       tDoneLate++;
                       totalKpiScore += 0.5; 
                     } else {
@@ -2707,124 +3212,270 @@ export default function TaskManagement() {
                   ? new Date(reportFilterMonth + '-01').toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }) 
                   : new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
 
+                let individualKpis = [];
+                if (isGlobalMode) {
+                   individualKpis = users.filter(u => !u.isResign && (u.role === 'staff' || u.role === 'manager')).map(user => {
+                      let uTasks = tasks.filter(t => isTaskForUser(t, user.id));
+                      if (reportFilterMonth) uTasks = uTasks.filter(t => t.dueDate && t.dueDate.startsWith(reportFilterMonth));
+                      
+                      const utTotal = uTasks.length;
+                      let utScore = 0; let utOnTime = 0; let utLate = 0;
+                      
+                      uTasks.forEach(t => {
+                         const hasDue = !!t.dueDate;
+                         if (t.status === 'done') {
+                            if (hasDue && t.completed_at && t.completed_at > t.dueDate) { utLate++; utScore += 0.5; }
+                            else { utOnTime++; utScore += 1; }
+                         } else if (t.status === 'laporan-cleaning') {
+                            utOnTime++; utScore += 1;
+                         }
+                      });
+                      const utRate = utTotal === 0 ? 0 : Math.round((utScore / utTotal) * 100);
+                      return { ...user, total: utTotal, onTime: utOnTime, late: utLate, rate: utRate };
+                   }).sort((a, b) => b.rate - a.rate); // Otomatis ranking dari yang tertinggi
+                }
+
                 return (
                   <div className={`${isGeneratingPDF ? '' : 'max-h-[calc(100vh-260px)] overflow-y-auto custom-scrollbar'} pb-10`}>
                     
-                    <Card id="report-pdf-content" className={`p-4 md:p-6 border-0 shadow-sm bg-white ${isGeneratingPDF ? 'text-black overflow-visible' : 'overflow-hidden'}`}>
-                      
-                      <div className="border-b-4 border-amber-600 pb-4 mb-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                        <div className="flex items-center gap-4 w-full md:w-auto">
-                          <div className={`${isGeneratingPDF ? 'w-20 h-20' : 'w-12 h-12 md:w-16 md:h-16'} flex items-center justify-center shrink-0`}>
+                    {!isGeneratingPDF && (
+                      <div className="flex justify-between items-center bg-slate-900 text-white px-5 py-3.5 rounded-2xl mb-4 shadow-md print:hidden max-w-[794px] mx-auto">
+                        <div className="flex items-center gap-3">
+                          <Printer className="w-5 h-5 text-amber-400 shrink-0" />
+                          <div>
+                            <p className="text-xs font-black uppercase tracking-wider">Pratinjau Dokumen A4 Portrait</p>
+                            <p className="text-[10px] text-slate-400 font-medium">Tata letak laporan telah disesuaikan secara presisi untuk kertas A4 Portrait.</p>
+                          </div>
+                        </div>
+                        <button type="button" onClick={handleDownloadPDF} className="flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 text-white hover:bg-blue-500 rounded-xl font-black text-xs shadow-md transition-all shrink-0 cursor-pointer">
+                          <Download className="w-4 h-4"/> Unduh PDF (A4)
+                        </button>
+                      </div>
+                    )}
+
+                    <Card
+                      id="report-pdf-content"
+                      className={`bg-white mx-auto ${
+                        isGeneratingPDF
+                          ? 'w-[718px] max-w-[718px] pt-1 px-1 pb-8 border-0 shadow-none rounded-none text-slate-900 overflow-visible'
+                          : 'w-full max-w-[794px] p-6 md:p-10 border border-slate-200 shadow-lg rounded-xl overflow-hidden'
+                      }`}
+                    >
+                      {/* KOP SURAT KORPORAT RESMI */}
+                      <div className="border-b-[3px] border-slate-900 pb-3.5 mb-1 flex justify-between items-center gap-4 pdf-no-break">
+                        <div className="flex items-center gap-3.5">
+                          <div className="w-14 h-14 flex items-center justify-center shrink-0">
                             <img src="/Logo_apps.png" alt="Logo" className="w-full h-full object-contain" />
                           </div>
-                          <div className="flex-1">
-                            <h1 className={`${isGeneratingPDF ? 'text-3xl' : 'text-lg md:text-xl'} font-black text-slate-900 tracking-tight uppercase leading-tight`}>{sysConfig.brandName}</h1>
-                            <p className={`${isGeneratingPDF ? 'text-sm' : 'text-[8px] md:text-[12px]'} font-bold text-slate-600 mt-1 leading-snug`}>Komp. Ruko BSD Sektor VII, Jl. Pahlawan Seribu No.63 - 64 Blok RN,<br /> WetanTangerang, Kec. Serpong, Banten 15310</p>
-                            <p className={`${isGeneratingPDF ? 'text-sm' : 'text-[8px] md:text-[12px]'} font-bold text-slate-600`}>Telp: 0800 1778889</p>
-                          </div>
-                        </div>
-
-                        {!isGeneratingPDF && (
-                          <div className="flex w-full md:w-auto justify-end shrink-0 pt-3 md:pt-0">
-                            <button type="button" onClick={handleDownloadPDF} className="flex items-center justify-center gap-2 px-6 py-3 w-full md:w-auto bg-blue-600 text-white hover:bg-blue-700 rounded-xl font-bold text-xs md:text-sm shadow-md transition-all">
-                              <Download className="w-4 h-4 md:w-5 md:h-5"/> Unduh PDF
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="text-center py-2 mb-4">
-                        <h2 className={`${isGeneratingPDF ? 'text-2xl' : 'text-base md:text-lg'} font-black text-slate-800 uppercase tracking-widest underline underline-offset-4 decoration-2`}>
-                          {isGlobalMode ? 'Laporan Kinerja Global' : 'Laporan Kinerja Karyawan'}
-                        </h2>
-                        <p className={`${isGeneratingPDF ? 'text-sm' : 'text-[10px] md:text-xs'} text-slate-500 font-bold mt-2`}>Periode: {periodeCetak}</p>
-                      </div>
-
-                      <div className="mb-6">
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 border border-slate-300 rounded-xl p-3 md:p-4">
-                          <div><span className={`block ${isGeneratingPDF ? 'text-xs' : 'text-[8px] md:text-[9px]'} font-black text-slate-400 uppercase tracking-widest`}>Karyawan / Target</span><span className={`font-black text-slate-800 ${isGeneratingPDF ? 'text-base' : 'text-xs md:text-sm'} block mt-1`}>{targetUser.name}</span></div>
-                          <div><span className={`block ${isGeneratingPDF ? 'text-xs' : 'text-[8px] md:text-[9px]'} font-black text-slate-400 uppercase tracking-widest`}>Posisi Jabatan</span><span className={`font-bold text-slate-800 ${isGeneratingPDF ? 'text-base' : 'text-xs md:text-sm'} block mt-1`}>{targetUser.position}</span></div>
-                          <div><span className={`block ${isGeneratingPDF ? 'text-xs' : 'text-[8px] md:text-[9px]'} font-black text-slate-400 uppercase tracking-widest`}>Departemen</span><span className={`font-bold text-slate-800 ${isGeneratingPDF ? 'text-base' : 'text-xs md:text-sm'} block mt-1`}>{targetUser.division}</span></div>
                           <div>
-                            <span className={`block ${isGeneratingPDF ? 'text-xs' : 'text-[8px] md:text-[9px]'} font-black text-slate-400 uppercase tracking-widest`}>Penyelesaian (KPI)</span>
-                            <span className={`font-black text-emerald-600 ${isGeneratingPDF ? 'text-xl' : 'text-sm md:text-base'} block`}>{tRate}%</span>
-                            <span className={`block ${isGeneratingPDF ? 'text-[10px]' : 'text-[7px] md:text-[8px]'} font-bold text-slate-500 mt-1`}>Tepat: {tDoneOnTime} | Telat: {tDoneLate} | Total: {tTotal}</span>
+                            <h1 className="text-xl font-black text-slate-900 tracking-tight uppercase leading-none">{sysConfig.brandName}</h1>
+                            <p className="text-[10px] font-semibold text-slate-600 mt-1.5 leading-snug">
+                              Komp. Ruko BSD Sektor VII, Jl. Pahlawan Seribu No.63 - 64 Blok RN,<br />
+                              Lengkong Wetan, Kec. Serpong, Kota Tangerang Selatan, Banten 15310
+                            </p>
+                            <p className="text-[10px] font-bold text-slate-700 mt-0.5">Telp: 0800 1778889</p>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="border-b border-amber-500 mb-5"></div>
+
+                      {/* JUDUL LAPORAN */}
+                      <div className="text-center mb-5 pdf-no-break">
+                        <h2 className="text-base font-black text-slate-900 uppercase tracking-[0.15em]">
+                          {isGlobalMode ? 'LAPORAN KINERJA GLOBAL' : 'LAPORAN KINERJA KARYAWAN'}
+                        </h2>
+                        <div className="w-48 h-[1.5px] bg-slate-800 mx-auto my-1"></div>
+                        <p className="text-[11px] text-slate-600 font-bold">Periode Evaluasi: {periodeCetak}</p>
+                      </div>
+
+                      {/* KOTAK INFORMASI KARYAWAN / TARGET */}
+                      <div className="mb-6 border border-slate-300 rounded-lg overflow-hidden bg-slate-50/60 pdf-no-break">
+                        <div className="grid grid-cols-4 divide-x divide-slate-300">
+                          <div className="p-3">
+                            <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">Karyawan / Target</span>
+                            <span className="font-black text-slate-900 text-xs block mt-1 leading-snug break-words">{targetUser.name}</span>
+                          </div>
+                          <div className="p-3">
+                            <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">Posisi Jabatan</span>
+                            <span className="font-bold text-slate-800 text-xs block mt-1 leading-snug break-words">{targetUser.position || '-'}</span>
+                          </div>
+                          <div className="p-3">
+                            <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">Departemen / Divisi</span>
+                            <span className="font-bold text-slate-800 text-xs block mt-1 leading-snug break-words">{targetUser.division || '-'}</span>
+                          </div>
+                          <div className="p-3 bg-white">
+                            <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">Pencapaian (KPI)</span>
+                            <div className="flex items-baseline gap-2 mt-0.5">
+                              <span className={`font-black text-lg leading-none ${tRate >= 80 ? 'text-emerald-600' : tRate >= 50 ? 'text-amber-600' : 'text-red-600'}`}>{tRate}%</span>
+                              <span className="text-[8px] font-bold text-slate-500">({tDoneTotal}/{tTotal} Selesai)</span>
+                            </div>
+                            <span className="block text-[8px] font-bold text-slate-500 mt-1">
+                              Tepat: {tDoneOnTime} | Telat: {tDoneLate} | Total: {tTotal}
+                            </span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="w-full">
-                        <h3 className={`${isGeneratingPDF ? 'text-base' : 'text-xs md:text-sm'} font-black text-slate-800 mb-3 flex items-center gap-2`}><FileText className="w-4 h-4"/> Rincian Aktivitas Pekerjaan</h3>
-                        <table className="w-full text-left border-collapse border border-slate-300">
-                          <thead>
-                            <tr className="bg-slate-100 text-slate-800 uppercase tracking-widest font-black border-b border-slate-300">
-                              <th className={`px-3 py-2 border-r border-slate-300 text-center ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>No</th>
-                              <th className={`px-3 py-2 border-r border-slate-300 ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>Deskripsi Tugas</th>
-                              <th className={`px-3 py-2 border-r border-slate-300 ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>Dikerjakan Oleh</th>
-                              <th className={`px-3 py-2 border-r border-slate-300 ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>Pemberi Tugas & Waktu</th>
-                              <th className={`px-3 py-2 border-r border-slate-300 ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>Data Approval</th>
-                              <th className={`px-3 py-2 border-slate-300 text-center ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>Status</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {targetTasks.map((task, index) => { 
-                              const nowLocalStr = getNowStr();
-                              const isNotDoneOverdue = task.dueDate < nowLocalStr && task.status !== 'done';
-                              const isDoneLate = task.status === 'done' && task.completed_at && task.completed_at > task.dueDate;
-                              
-                              return (
-                                <tr key={task.id} className="border-b border-slate-300 break-inside-avoid">
-                                  <td className={`px-3 py-2 font-bold text-slate-600 border-r border-slate-300 text-center align-top ${isGeneratingPDF ? 'text-xs' : 'text-[10px]'}`}>{index + 1}</td>
-                                  <td className={`px-3 py-2 font-bold text-slate-800 border-r border-slate-300 align-top ${isGeneratingPDF ? 'text-xs' : 'text-[10px]'}`}>{task.title}</td>
-                                  <td className={`px-3 py-2 font-bold text-blue-600 border-r border-slate-300 align-top ${isGeneratingPDF ? 'text-xs' : 'text-[10px]'}`}>{getAssigneesNames(task.assignedTo)}</td>
-                                  
-                                  <td className="px-3 py-2 border-r border-slate-300 align-top">
-                                    <div className={`flex flex-col gap-1 ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>
-                                      <span className="text-slate-600">Oleh: <span className="font-bold text-blue-600">{getUserName(task.assignedBy)}</span></span>
-                                      <span className="text-slate-600">Diberikan: <span className="font-bold text-slate-800">{task.created_at ? formatDateTime(task.created_at) : '-'}</span></span>
-                                      <span className="text-slate-600">Deadline: <span className={`font-bold ${isNotDoneOverdue ? 'text-red-600' : 'text-slate-800'}`}>{task.dueDate ? formatDateTime(task.dueDate) : '-'}</span></span>
-                                    </div>
-                                  </td>
+                      {/* REKAP KPI PERORANGAN (JIKA MODE GLOBAL) */}
+                      {isGlobalMode && (
+                        <div className="w-full mb-6">
+                          <div className="flex items-center justify-between mb-2 pdf-no-break">
+                            <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                              <BarChart3 className="w-3.5 h-3.5 text-slate-700"/> I. Rekapitulasi KPI Perorangan
+                            </h3>
+                            <span className="text-[9px] font-bold text-slate-500">Total Personel: {individualKpis.length}</span>
+                          </div>
 
-                                  <td className="px-3 py-2 border-r border-slate-300 align-top">
-                                    <div className={`flex flex-col gap-1 ${isGeneratingPDF ? 'text-xs' : 'text-[9px]'}`}>
-                                      <span className="text-slate-600">Selesai: <span className="font-bold text-emerald-600">{task.completed_at ? formatDateTime(task.completed_at) : '-'}</span></span>
-                                      <span className="text-slate-600">Approve: <span className="font-bold text-blue-600">{task.approved_by ? getUserName(task.approved_by) : '-'}</span></span>
-                                    </div>
-                                  </td>
+                          <div className="w-full">
+                            {/* Header Rekap */}
+                            <div className="grid grid-cols-12 bg-slate-800 text-white uppercase tracking-wider font-black text-[8px] border border-slate-800 pdf-no-break">
+                              <div className="col-span-1 px-2 py-2 text-center border-r border-slate-700">No</div>
+                              <div className="col-span-4 px-2.5 py-2 border-r border-slate-700">Nama Karyawan</div>
+                              <div className="col-span-2 px-2 py-2 border-r border-slate-700">Divisi</div>
+                              <div className="col-span-1 px-1.5 py-2 text-center border-r border-slate-700">Total</div>
+                              <div className="col-span-1 px-1.5 py-2 text-center border-r border-slate-700">Tepat</div>
+                              <div className="col-span-1 px-1.5 py-2 text-center border-r border-slate-700">Telat</div>
+                              <div className="col-span-2 px-2 py-2 text-center">Skor KPI</div>
+                            </div>
 
-                                  <td className={`px-3 py-2 text-center border-slate-300 font-black uppercase tracking-wider align-top ${isGeneratingPDF ? 'text-xs' : 'text-[8px]'}`}>
-                                    <div className="flex flex-col items-center justify-center gap-1.5 h-full">
-                                      {isGeneratingPDF ? (
-                                         <span className={`font-black ${task.status === 'done' ? 'text-emerald-600' : 'text-blue-600'}`}>
-                                           {task.status === 'done' ? 'SELESAI' : String(task.status).toUpperCase()}
-                                         </span>
-                                      ) : (
-                                         <Badge type={task.status}>{String(task.status).toUpperCase()}</Badge>
-                                      )}
-                                      
-                                      {isDoneLate && <span className={`bg-orange-100 text-orange-700 border border-orange-200 px-2 py-0.5 rounded shadow-sm w-fit mx-auto ${isGeneratingPDF ? 'text-[9px]' : 'text-[7px]'}`}>SELESAI TELAT</span>}
-                                      {isNotDoneOverdue && <span className={`bg-red-100 text-red-700 border border-red-200 px-2 py-0.5 rounded shadow-sm w-fit mx-auto ${isGeneratingPDF ? 'text-[9px]' : 'text-[7px]'}`}>TERLAMBAT</span>}
-                                    </div>
-                                  </td>
-                                </tr>
-                               )
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                      <div className={`${isGeneratingPDF ? 'flex' : 'hidden md:flex'} justify-between mt-16 pt-8 break-inside-avoid px-8`}>
-                        <div className="text-center w-48">
-                           <p className={`mb-20 font-bold text-slate-800 ${isGeneratingPDF ? 'text-sm' : 'text-xs'}`}>Mengetahui,<br/>{isGlobalMode ? 'Direktur Utama' : 'Manager Divisi'}</p>
-                           <p className={`font-bold text-slate-800 border-t border-slate-400 pt-2 uppercase ${isGeneratingPDF ? 'text-sm' : 'text-xs'}`}>
-                              ( ......................................... )
-                           </p>
+                            {/* Body Rekap */}
+                            {individualKpis.length === 0 ? (
+                              <div className="py-4 text-center text-[10px] font-bold text-slate-400 border border-t-0 border-slate-300">Belum ada data.</div>
+                            ) : individualKpis.map((kpi, idx) => (
+                              <div
+                                key={kpi.id}
+                                className={`grid grid-cols-12 text-[9px] border border-slate-300 -mt-[1px] pdf-no-break ${idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}`}
+                              >
+                                <div className="col-span-1 px-2 py-1.5 font-bold text-slate-600 border-r border-slate-300 text-center">{idx + 1}</div>
+                                <div className="col-span-4 px-2.5 py-1.5 font-bold text-slate-800 border-r border-slate-300 break-words">{kpi.name}</div>
+                                <div className="col-span-2 px-2 py-1.5 font-semibold text-slate-600 border-r border-slate-300 break-words">{kpi.division}</div>
+                                <div className="col-span-1 px-1.5 py-1.5 font-bold text-blue-700 border-r border-slate-300 text-center">{kpi.total}</div>
+                                <div className="col-span-1 px-1.5 py-1.5 font-bold text-emerald-700 border-r border-slate-300 text-center">{kpi.onTime}</div>
+                                <div className="col-span-1 px-1.5 py-1.5 font-bold text-amber-600 border-r border-slate-300 text-center">{kpi.late}</div>
+                                <div className={`col-span-2 px-2 py-1.5 font-black text-center ${kpi.rate >= 80 ? 'text-emerald-600' : kpi.rate >= 50 ? 'text-amber-600' : 'text-red-600'}`}>{kpi.rate}%</div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                        <div className="text-center w-48">
-                           <p className={`mb-20 font-bold text-slate-800 ${isGeneratingPDF ? 'text-sm' : 'text-xs'}`}>Tangerang Selatan, {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })}<br/>{isGlobalMode ? 'System Admin' : 'Pembuat Laporan'}</p>
-                           <p className={`font-bold text-slate-800 border-t border-slate-400 pt-2 uppercase ${isGeneratingPDF ? 'text-sm' : 'text-xs'}`}>
-                              {isGlobalMode ? currentUser.name : targetUser.name}
-                           </p>
+                      )}
+
+                      {/* RINCIAN AKTIVITAS PEKERJAAN */}
+                      <div className="w-full">
+                        <div className="flex items-center justify-between mb-2 pdf-no-break">
+                          <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-slate-700"/> {isGlobalMode ? 'II. Rincian Aktivitas Pekerjaan' : 'Rincian Aktivitas Pekerjaan'}
+                          </h3>
+                          <span className="text-[9px] font-bold text-slate-500">Total Aktivitas: {targetTasks.length} Tugas</span>
+                        </div>
+
+                        <div className="w-full">
+                          {/* Table Header (Self-contained Grid Row) */}
+                          <div className="flex w-full bg-slate-800 text-white uppercase tracking-wider font-black text-[8px] border border-slate-800 pdf-no-break">
+                            <div className="w-[5%] px-1.5 py-2 text-center border-r border-slate-700 shrink-0">No</div>
+                            <div className="w-[30%] px-2.5 py-2 border-r border-slate-700 shrink-0">Deskripsi Tugas</div>
+                            <div className="w-[17%] px-2 py-2 border-r border-slate-700 shrink-0">Dikerjakan Oleh</div>
+                            <div className="w-[21%] px-2 py-2 border-r border-slate-700 shrink-0">Pemberi & Waktu</div>
+                            <div className="w-[16%] px-2 py-2 border-r border-slate-700 shrink-0">Data Approval</div>
+                            <div className="w-[11%] px-1.5 py-2 text-center shrink-0">Status</div>
+                          </div>
+
+                          {/* Table Body (Each Row has full 4-side border so page breaks never leave hanging lines) */}
+                          {targetTasks.length === 0 ? (
+                            <div className="py-6 text-center text-[10px] font-bold text-slate-400 border border-t-0 border-slate-300">
+                              Tidak ada rincian pekerjaan pada periode ini.
+                            </div>
+                          ) : targetTasks.map((t, index) => {
+                            const nowLocalStr = getNowStr();
+                            const isNotDoneOverdue = t.dueDate && t.dueDate < nowLocalStr && t.status !== 'done' && t.status !== 'laporan-cleaning';
+                            const isDoneLate = t.status === 'done' && t.dueDate && t.completed_at && t.completed_at > t.dueDate;
+                            const statusLabel = t.status === 'done' ? 'SELESAI' : t.status === 'in-progress' ? 'IN-PROGRESS' : t.status === 'waiting-approval' ? 'WAITING' : t.status === 'laporan-cleaning' ? 'SELESAI (OB)' : String(t.status).toUpperCase();
+
+                            return (
+                              <div
+                                key={t.id}
+                                onClick={() => !isGeneratingPDF && handleOpenTaskDetail(t)}
+                                className={`flex w-full text-[9px] border border-slate-300 -mt-[1px] pdf-no-break transition-colors ${
+                                  index % 2 === 1 ? 'bg-slate-50/60' : 'bg-white'
+                                } ${!isGeneratingPDF ? 'cursor-pointer hover:bg-blue-50/40' : ''}`}
+                              >
+                                <div className="w-[5%] px-1.5 py-2 font-bold text-slate-600 border-r border-slate-300 text-center shrink-0">
+                                  {index + 1}
+                                </div>
+
+                                <div className="w-[30%] px-2.5 py-2 font-bold text-slate-800 border-r border-slate-300 break-words leading-snug shrink-0">
+                                  {t.title}
+                                </div>
+
+                                <div className="w-[17%] px-2 py-2 font-bold text-blue-700 border-r border-slate-300 break-words leading-snug uppercase shrink-0">
+                                  {getAssigneesNames(t.assignedTo)}
+                                </div>
+
+                                <div className="w-[21%] px-2 py-2 border-r border-slate-300 shrink-0">
+                                  <div className="flex flex-col gap-0.5 leading-tight">
+                                    <span className="text-slate-600">Oleh: <span className="font-bold text-slate-900 uppercase">{getUserName(t.assignedBy)}</span></span>
+                                    <span className="text-slate-600">Diberikan: <span className="font-bold text-slate-800">{t.created_at ? formatDateTime(t.created_at) : '-'}</span></span>
+                                    <span className="text-slate-600">Deadline: <span className={`font-bold ${isNotDoneOverdue ? 'text-red-600' : 'text-slate-800'}`}>{t.dueDate ? formatDateTime(t.dueDate) : '-'}</span></span>
+                                  </div>
+                                </div>
+
+                                <div className="w-[16%] px-2 py-2 border-r border-slate-300 shrink-0">
+                                  <div className="flex flex-col gap-0.5 leading-tight">
+                                    <span className="text-slate-600">Selesai: <span className="font-bold text-emerald-700">{t.completed_at ? formatDateTime(t.completed_at) : '-'}</span></span>
+                                    <span className="text-slate-600">Approve: <span className="font-bold text-blue-700 uppercase">{t.approved_by ? getUserName(t.approved_by) : '-'}</span></span>
+                                  </div>
+                                </div>
+
+                                <div className="w-[11%] px-1.5 py-2 text-center uppercase tracking-wider shrink-0 flex flex-col items-center justify-center">
+                                  <span className={`text-[8.5px] font-black leading-snug ${
+                                    t.status === 'done' || t.status === 'laporan-cleaning'
+                                      ? 'text-emerald-700'
+                                      : t.status === 'in-progress'
+                                      ? 'text-blue-700'
+                                      : t.status === 'waiting-approval'
+                                      ? 'text-amber-600'
+                                      : 'text-slate-600'
+                                  }`}>
+                                    {statusLabel}
+                                  </span>
+                                  {isDoneLate && (
+                                    <span className="text-[7px] font-extrabold text-amber-600 leading-tight mt-0.5">
+                                      (Telat)
+                                    </span>
+                                  )}
+                                  {isNotDoneOverdue && (
+                                    <span className="text-[7px] font-extrabold text-red-600 leading-tight mt-0.5">
+                                      (Overdue)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* BLOK PENGESAHAN / TANDA TANGAN */}
+                      <div className="flex justify-between items-end pt-7 pb-6 px-6 pdf-no-break">
+                        <div className="text-center w-52">
+                          <p className="text-[10px] font-bold text-slate-700 leading-snug">
+                            Mengetahui,<br/>
+                            <span className="font-black text-slate-900">{isGlobalMode ? 'Direktur Utama' : 'Manager Divisi'}</span>
+                          </p>
+                          <div className="h-14"></div>
+                          <p className="font-bold text-slate-800 border-t border-slate-800 pt-1.5 pb-1 uppercase text-[10px] leading-normal">
+                            ( ......................................... )
+                          </p>
+                        </div>
+
+                        <div className="text-center w-52">
+                          <p className="text-[10px] font-bold text-slate-700 leading-snug">
+                            Tangerang Selatan, {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}<br/>
+                            <span className="font-black text-slate-900">{isGlobalMode ? 'System Admin' : 'Pembuat Laporan'}</span>
+                          </p>
+                          <div className="h-14"></div>
+                          <p className="font-black text-slate-900 border-t border-slate-800 pt-1.5 pb-1 uppercase text-[10px] leading-normal">
+                            {isGlobalMode ? currentUser.name : targetUser.name}
+                          </p>
                         </div>
                       </div>
                     </Card>
@@ -2834,59 +3485,161 @@ export default function TaskManagement() {
             </div>
           )}
 
-          {/* TAB: TIM DIVISI */}
-          {activeTab === 'division' && (currentUser.role === 'admin' || currentUser.role === 'direksi' || currentUser.role === 'manager' || currentUser.tm_monitor_division) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 print:hidden animate-in fade-in duration-300 md:p-10">
-              {users.filter(u => {
-                 // 1. Hanya tampilkan staff dan manager
+          {/* TAB: TIM DIVISI (GROUPED VIEW & PROFESSIONAL CARDS) */}
+          {activeTab === 'division' && (currentUser.role === 'admin' || currentUser.role === 'direksi' || currentUser.role === 'manager' || currentUser.tm_monitor_division) && (() => {
+              // 1. Saring Karyawan yang boleh dilihat
+              const filteredStaff = users.filter(u => {
+                 if (u.isResign) return false; // Sembunyikan kartu karyawan resign dari layar pantau
                  if (!(u.role === 'staff' || u.role === 'manager')) return false;
-
-                 // 2. Jika Admin memfilter 1 divisi spesifik dari Sidebar
-                 if (selectedDivision !== 'Semua Divisi') {
-                    return u.division === selectedDivision;
-                 }
-
-                 // 3. Jika memilih "Semua Pantauan Tim"
+                 if (selectedDivision !== 'Semua Divisi') return u.division === selectedDivision;
                  if (currentUser.role === 'admin' || currentUser.tm_access_all_tasks) return true;
 
-                 // Fungsi pembantu untuk mencari nama Departemen
-                 const getDepartment = (divName) => {
-                    const div = divisions.find(d => d.name === divName);
-                    return div ? div.department_name : divName;
-                 };
+                 const getDept = (divName) => { const d = divisions.find(x => x.name === divName); return d ? d.department_name : divName; };
+                 const uDept = getDept(u.division);
+                 const myDept = getDept(currentUser.division);
 
-                 const uDept = getDepartment(u.division);
-                 const myDept = getDepartment(currentUser.division);
-
-                 // 4. Apakah berada di satu Departemen atau satu Divisi yang sama?
-                 if (uDept === myDept || u.division === currentUser.division) return true;
-
-                 // 5. Apakah Manager punya hak akses Override Silang dari Admin?
+                 if (currentUser.role === 'staff') return u.division === currentUser.division;
                  const allowedCustom = currentUser.accessible_divisions || [];
-                 if (allowedCustom.includes(uDept) || allowedCustom.includes(u.division)) return true;
+                 return (uDept === myDept || u.division === currentUser.division || allowedCustom.includes(uDept) || allowedCustom.includes(u.division));
+              });
 
-                 return false;
-              }).map(staff => {
-                  const staffTasks = tasks.filter(t => getAssigneesArray(t.assignedTo).includes(staff.id));
-                  return (
-                    <Card key={staff.id} className="p-0 flex flex-col items-center text-center hover:-translate-y-1 transition-transform border border-slate-200 shadow-sm relative overflow-hidden bg-white">
-                      <div className="absolute top-0 w-full h-1.5 md:h-2 bg-gradient-to-r from-blue-500 to-blue-800"></div>
-                      <div className="p-5 md:p-6 w-full flex flex-col items-center">
-                        <div className="w-14 h-14 md:w-20 md:h-20 bg-slate-50 text-slate-700 font-black text-xl md:text-2xl rounded-2xl flex items-center justify-center mb-3 shadow-sm border border-slate-100">{staff.avatar}</div>
-                        <h3 className="font-black text-base md:text-lg text-slate-800 tracking-tight line-clamp-1">{staff.name}</h3>
-                        <p className="text-[10px] md:text-xs text-slate-500 font-bold mb-3">{staff.position}</p>
-                        <Badge type="low">Divisi {staff.division}</Badge>
-                      </div>
-                      <div className="w-full grid grid-cols-3 gap-0.5 mt-auto bg-slate-50 border-t border-slate-100 p-1">
-                          <div className="flex flex-col items-center py-2"><span className="text-lg md:text-xl font-black text-slate-600">{staffTasks.filter(t=>t.status==='pending').length}</span><span className="text-[8px] md:text-[9px] font-black text-slate-400 uppercase tracking-widest mt-0.5">Pending</span></div>
-                          <div className="flex flex-col items-center py-2 border-l border-r border-slate-200 bg-blue-50/50"><span className="text-lg md:text-xl font-black text-blue-600">{staffTasks.filter(t=>t.status==='in-progress').length}</span><span className="text-[8px] md:text-[9px] font-black text-blue-400 uppercase tracking-widest mt-0.5">Progress</span></div>
-                          <div className="flex flex-col items-center py-2"><span className="text-lg md:text-xl font-black text-emerald-600">{staffTasks.filter(t=>t.status==='done').length}</span><span className="text-[8px] md:text-[9px] font-black text-emerald-400 uppercase tracking-widest mt-0.5">Selesai</span></div>
-                      </div>
-                    </Card>
-                  )
-              })}
-            </div>
-          )}
+              // 2. Kelompokkan berdasarkan Departemen -> Divisi
+              const groupedData = {};
+              filteredStaff.forEach(staff => {
+                  const dept = getDepartment(staff.division) || 'Tanpa Departemen';
+                  const div = staff.division || 'Tanpa Divisi';
+                  if (!groupedData[dept]) groupedData[dept] = {};
+                  if (!groupedData[dept][div]) groupedData[dept][div] = [];
+                  groupedData[dept][div].push(staff);
+              });
+
+              if (Object.keys(groupedData).length === 0) {
+                 return <div className="p-10 text-center text-slate-400 font-bold bg-white rounded-2xl border border-slate-200 m-6">Tidak ada karyawan yang ditemukan di area pantauan Anda.</div>;
+              }
+
+              return (
+                <div className="print:hidden animate-in fade-in duration-300 md:p-8">
+                  {/* --- FILTER PERIODE KPI UNTUK PANTAU DIVISI --- */}
+                  <div className="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-5 rounded-[2rem] shadow-sm border border-slate-200">
+                     <div className="flex items-center gap-3">
+                        <div className="bg-indigo-100 text-indigo-600 p-2 rounded-xl"><Filter size={18}/></div>
+                        <div>
+                          <h3 className="font-black text-sm text-slate-800 tracking-tight">Filter Periode KPI Karyawan</h3>
+                          <p className="text-[10px] text-slate-500 font-bold mt-0.5 uppercase tracking-widest">{kpiFilterMonth ? `Data ditampilkan: ${kpiFilterMonth}` : 'Menampilkan Semua Waktu (All-Time)'}</p>
+                        </div>
+                     </div>
+                     <div className="flex items-center gap-2 w-full md:w-auto">
+                        <input type="month" value={kpiFilterMonth} onChange={(e) => setKpiFilterMonth(e.target.value)} className="w-full md:w-auto px-4 py-2 border border-slate-300 rounded-xl text-xs md:text-sm font-bold text-slate-700 focus:outline-none focus:border-indigo-500 shadow-sm" />
+                        {kpiFilterMonth && <button onClick={() => setKpiFilterMonth('')} className="px-4 py-2 text-xs font-bold text-red-500 hover:bg-red-50 border border-red-200 bg-white rounded-xl transition-colors shadow-sm">Reset</button>}
+                     </div>
+                  </div>
+
+                  {Object.keys(groupedData).sort().map(dept => (
+                    <div key={dept} className="mb-12 bg-white p-6 rounded-[2.5rem] shadow-sm border border-slate-200">
+                       <h2 className="text-lg md:text-xl font-black text-slate-800 mb-6 pb-3 border-b-[3px] border-slate-100 flex items-center gap-3 uppercase tracking-tight">
+                          <div className="bg-blue-100 text-blue-600 p-2 rounded-xl"><Building size={20}/></div>
+                          DEPARTEMEN {dept}
+                       </h2>
+                       
+                       <div className="space-y-8">
+                          {Object.keys(groupedData[dept]).sort().map(div => (
+                             <div key={div}>
+                                <h3 className="text-xs md:text-sm font-black text-slate-500 mb-4 ml-2 border-l-4 border-amber-500 pl-3 uppercase tracking-widest flex items-center gap-2">
+                                  <Users size={14}/> DIVISI {div}
+                                </h3>
+                                
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-5">
+                                  {groupedData[dept][div].map(staff => {
+                                      // Gunakan filter periode jika ada, jika tidak tampilkan Semua Waktu
+                                      const filteredTasks = tasks.filter(t => {
+                                          if (!isTaskForUser(t, staff.id)) return false;
+                                          if (kpiFilterMonth && (!t.dueDate || !t.dueDate.startsWith(kpiFilterMonth))) return false;
+                                          return true;
+                                      });
+                                      
+                                      let uOnTime = 0, uLate = 0, uOverdue = 0;
+                                      let uPendingCount = 0, uProgressCount = 0, uDoneCount = 0; // Untuk Card Bottom Stats
+                                      const now = getNowStr();
+                                      
+                                      filteredTasks.forEach(t => {
+                                          const hasDue = !!t.dueDate;
+                                          if (t.status === 'done') {
+                                              uDoneCount++;
+                                              if (hasDue && t.completed_at && t.completed_at > t.dueDate) uLate++; else uOnTime++;
+                                          } else if (t.status === 'laporan-cleaning') {
+                                              uDoneCount++;
+                                              uOnTime++;
+                                          } else if (t.status === 'pending') {
+                                              uPendingCount++;
+                                              if (hasDue && t.dueDate < now) uOverdue++;
+                                          } else if (t.status === 'in-progress') {
+                                              uProgressCount++;
+                                              if (hasDue && t.dueDate < now) uOverdue++;
+                                          } else {
+                                              if (hasDue && t.dueDate < now) uOverdue++;
+                                          }
+                                      });
+                                      
+                                      const totalPoin = (uOnTime * 10) + (uLate * 5) - (uOverdue * 5);
+                                      const totalMaxPoin = (uOnTime + uLate + uOverdue) * 10 || 1;
+                                      let persentaseKualitas = Math.round((totalPoin / totalMaxPoin) * 100);
+                                      if (persentaseKualitas < 0) persentaseKualitas = 0;
+                                      if (filteredTasks.length === 0) persentaseKualitas = 0;
+
+                                      return (
+                                        <Card key={staff.id} className="p-0 flex flex-col hover:shadow-xl hover:-translate-y-1 transition-all border border-slate-200 overflow-hidden bg-white group">
+                                          {/* TOP HEADER: BADGES */}
+                                          <div className={`p-4 border-b border-slate-100 flex justify-between items-center transition-colors ${filteredTasks.length === 0 ? 'bg-slate-50' : persentaseKualitas >= 80 ? 'bg-emerald-50/50' : persentaseKualitas >= 50 ? 'bg-amber-50/50' : 'bg-red-50/50'}`}>
+                                             <div className="flex flex-col">
+                                               <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mb-0.5">Skor Akurasi</span>
+                                               <span className={`font-black text-lg md:text-xl leading-none ${filteredTasks.length === 0 ? 'text-slate-400' : persentaseKualitas >= 80 ? 'text-emerald-600' : persentaseKualitas >= 50 ? 'text-amber-600' : 'text-red-600'}`}>
+                                                 {filteredTasks.length === 0 ? 'N/A' : `${persentaseKualitas}%`}
+                                               </span>
+                                             </div>
+                                             <div className="flex flex-col items-end">
+                                               <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mb-0.5">Total Poin</span>
+                                               <span className="font-black text-lg md:text-xl leading-none text-indigo-600">{totalPoin}</span>
+                                             </div>
+                                          </div>
+
+                                          {/* MIDDLE: PROFILE */}
+                                          <div className="p-5 flex items-center gap-4 bg-white">
+                                            <div className="w-14 h-14 bg-gradient-to-br from-slate-800 to-slate-700 text-white font-black text-xl rounded-full flex items-center justify-center shadow-md shrink-0 border-[3px] border-white ring-2 ring-slate-100 group-hover:scale-105 transition-transform">
+                                               {staff.avatar}
+                                            </div>
+                                            <div className="flex-1 min-w-0">
+                                               <h3 className="font-black text-sm md:text-base text-slate-900 truncate tracking-tight">{staff.name}</h3>
+                                               <p className="text-[10px] text-slate-500 font-black uppercase tracking-widest truncate mt-0.5">{staff.position}</p>
+                                            </div>
+                                          </div>
+
+                                          {/* BOTTOM: TASK STATS */}
+                                          <div className="grid grid-cols-3 bg-slate-50 border-t border-slate-100 divide-x divide-slate-100 mt-auto">
+                                             <div className="py-3 flex flex-col items-center justify-center">
+                                               <span className="text-sm font-black text-slate-600">{uPendingCount}</span>
+                                               <span className="text-[8px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">Pending</span>
+                                             </div>
+                                             <div className="py-3 flex flex-col items-center justify-center bg-blue-50/30">
+                                               <span className="text-sm font-black text-blue-600">{uProgressCount}</span>
+                                               <span className="text-[8px] font-bold text-blue-400 uppercase tracking-widest mt-0.5">Progress</span>
+                                             </div>
+                                             <div className="py-3 flex flex-col items-center justify-center">
+                                               <span className="text-sm font-black text-emerald-600">{uDoneCount}</span>
+                                               <span className="text-[8px] font-bold text-emerald-500 uppercase tracking-widest mt-0.5">Selesai</span>
+                                             </div>
+                                          </div>
+                                        </Card>
+                                      )
+                                  })}
+                                </div>
+                             </div>
+                          ))}
+                       </div>
+                    </div>
+                  ))}
+                </div>
+              );
+          })()}
 
           {/* TAB: PENGATURAN & PENGGUNA (UNIFIED VIEW) */}
           {activeTab === 'admin_settings' && (currentUser.role === 'admin' || currentUser.tm_manage_system) && (
@@ -2931,7 +3684,7 @@ export default function TaskManagement() {
                             <p className="text-[10px] text-slate-500 mb-2 font-medium flex items-center gap-2"><GripVertical size={14}/> <i>Tarik dan lepas (Drag & Drop) kartu karyawan ke kolom departemen lain untuk memutasi mereka secara instan.</i></p>
                             
                             {departments.map(dept => {
-                               const deptUsers = users.filter(u => getDepartment(u.division) === dept && (!userSearchQuery || (u.name || '').toLowerCase().includes(userSearchQuery.toLowerCase()) || (u.nik || '').toLowerCase().includes(userSearchQuery.toLowerCase())));
+                               const deptUsers = users.filter(u => !u.isResign && getDepartment(u.division) === dept && (!userSearchQuery || (u.name || '').toLowerCase().includes(userSearchQuery.toLowerCase()) || (u.nik || '').toLowerCase().includes(userSearchQuery.toLowerCase())));
                                const isExpanded = expandedUserDepts[dept] === true; // Defaultnya tertutup (collapse)
                                const isAllSelected = deptUsers.length > 0 && deptUsers.every(u => selectedUsers.includes(u.id));
                                
@@ -3035,27 +3788,19 @@ export default function TaskManagement() {
                             </Card>
 
                             <Card className="p-5 md:p-6 bg-white overflow-hidden shadow-sm border-0">
-                              <h4 className="text-xs font-black text-emerald-600 uppercase tracking-widest flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
-                                <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Role & Jabatan Sistem
+                              <h4 className="text-xs font-black text-indigo-600 uppercase tracking-widest flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
+                                <span className="w-2 h-2 rounded-full bg-indigo-500"></span> Master Kode (Project & Tugas)
                               </h4>
-                              <div className="flex gap-2 mb-4">
-                                <input type="text" value={newRoleName} onChange={e => setNewRoleName(e.target.value)} placeholder="Ketik nama role..." className="flex-1 px-4 py-3 border-2 border-slate-100 rounded-2xl font-bold text-sm bg-slate-50 focus:bg-white focus:outline-none focus:border-emerald-500 transition-all" />
-                                <button onClick={handleAddRole} className="bg-slate-900 hover:bg-black text-white px-5 rounded-2xl font-black text-sm shadow-md transition-all active:scale-95">Tambah</button>
+                              <div className="space-y-4">
+                                <div>
+                                  <label className="block text-[10px] md:text-xs font-black text-slate-500 uppercase tracking-widest mb-2">Kode Project (Pisahkan dengan koma)</label>
+                                  <textarea rows="2" className="w-full px-4 py-3 border-2 border-slate-100 rounded-2xl font-bold text-sm text-slate-800 focus:outline-none focus:border-indigo-500 bg-slate-50 focus:bg-white transition-all" value={configForm.projectCodes || ''} onChange={(e) => setConfigForm({...configForm, projectCodes: e.target.value})} placeholder="Contoh: PRJ-001, PRJ-002, PROJECT-X"></textarea>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] md:text-xs font-black text-slate-500 uppercase tracking-widest mb-2">Kode Tugas / Kategori Masalah</label>
+                                  <textarea rows="2" className="w-full px-4 py-3 border-2 border-slate-100 rounded-2xl font-bold text-sm text-slate-800 focus:outline-none focus:border-indigo-500 bg-slate-50 focus:bg-white transition-all" value={configForm.taskCodes || ''} onChange={(e) => setConfigForm({...configForm, taskCodes: e.target.value})} placeholder="Contoh: KOMPLAIN, INSIDEN, REGULER"></textarea>
+                                </div>
                               </div>
-                              <div className="flex flex-wrap gap-2">
-                                {roles.map(r => (
-                                  <div key={r} className="group flex items-center gap-1.5 px-3 py-1.5 md:px-4 md:py-2 bg-emerald-50/50 border border-emerald-100 text-emerald-700 rounded-full transition-all hover:bg-emerald-100">
-                                    <span className="font-bold text-xs capitalize">{r}</span>
-                                    <div className="flex items-center border-l border-emerald-200 pl-1.5 ml-1">
-                                      <button onClick={() => handleEditRole(r)} className="text-emerald-500 hover:text-blue-600 p-1 rounded-full"><Edit className="w-3 h-3"/></button>
-                                      <button onClick={() => handleDeleteRole(r)} className="text-emerald-500 hover:text-red-500 p-1 rounded-full"><Trash2 className="w-3 h-3"/></button>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                              <p className="text-[9px] md:text-[10px] text-slate-400 font-bold mt-4 leading-relaxed bg-slate-50 p-2 rounded-lg border border-slate-100">
-                                ℹ️ Role <b>admin</b> dan <b>staff</b> adalah inti dasar sistem dan dilindungi (tidak dapat dihapus).
-                              </p>
                             </Card>
                          </div>
 
@@ -3242,6 +3987,357 @@ export default function TaskManagement() {
             </div>
           )}
 
+          {/* === MODAL 1: DETAIL TUGAS & APPROVAL (SPLIT VIEW DYNAMIC) === */}
+                    {selectedTask && activeTab !== 'chat' && (
+                      <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[70] flex justify-center items-end md:items-center md:p-8 print:hidden">
+                        {/* Ukuran Modal Berubah Dinamis: max-w-3xl (Single) menjadi max-w-6xl (Split) */}
+                        <div className={`w-full h-[85vh] md:h-[90vh] bg-white rounded-t-[2rem] md:rounded-3xl shadow-2xl flex flex-col md:flex-row overflow-hidden animate-in slide-in-from-bottom-full md:slide-in-from-bottom-10 duration-300 transition-all ease-in-out ${isChatOpen ? 'md:max-w-6xl' : 'md:max-w-3xl'}`}>
+                          
+                          {/* --- PANEL KIRI: DETAIL TUGAS --- */}
+                          <div className={`w-full flex-col bg-white h-full md:h-full ${isChatOpen ? 'hidden md:flex md:w-1/2 border-r border-slate-200' : 'flex md:w-full'}`}>
+                            <div className="px-5 py-4 md:px-8 md:py-5 border-b border-slate-100 flex justify-between items-center bg-white shadow-sm z-10 shrink-0">
+                              <div className="flex items-center gap-3">
+                                <h3 className="font-black text-base md:text-xl text-slate-800 tracking-tight flex items-center gap-2">
+                                  <FileText className="w-5 h-5 text-blue-600"/> Detail Tugas
+                                </h3>
+                                {(currentUser?.role === 'admin' || currentUser?.tm_delete_tasks || String(selectedTask.assignedBy) === String(currentUser.id)) && (
+                                  <button type="button" onClick={() => handleDeleteTask(selectedTask.id, selectedTask.title)} className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 text-red-600 hover:bg-red-100 rounded-lg border border-red-200 text-[10px] font-black shadow-sm transition-colors">
+                                    <Trash2 className="w-3.5 h-3.5" /> <span className="hidden md:inline">Hapus Tugas</span>
+                                  </button>
+                                )}
+                                <button type="button" onClick={handleDownloadSingleTaskPDF} className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg border border-blue-200 text-[10px] font-black shadow-sm transition-colors ml-2">
+                                  <Download className="w-3.5 h-3.5" /> <span className="hidden md:inline">Unduh Laporan (PDF)</span>
+                                </button>
+                              </div>
+                              
+                              <div className="flex items-center gap-2">
+                                 {/* Tombol Toggle Chat Split */}
+                                 <button type="button" onClick={() => setIsChatOpen(!isChatOpen)} className={`flex items-center gap-1.5 px-4 py-2 rounded-xl font-bold text-[10px] md:text-xs shadow-sm transition-colors border ${isChatOpen ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'}`}>
+                                   <MessageSquare className="w-4 h-4"/> 
+                                   <span className="hidden md:inline">{isChatOpen ? 'Tutup Diskusi' : 'Buka Diskusi / Chat'}</span>
+                                   <span className="md:hidden">Chat</span>
+                                 </button>
+                                 <button type="button" onClick={handleCloseTaskDetail} className="p-2 bg-slate-100 text-slate-600 hover:bg-red-50 hover:text-red-500 rounded-xl shadow-sm transition-colors"><X className="w-5 h-5" /></button>
+                              </div>
+                            </div>
+          
+                            <div className="p-5 md:p-8 overflow-y-auto flex-1 space-y-6 custom-scrollbar bg-slate-50/30 pb-10">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2 mb-4">
+                                  {selectedTask.status === 'laporan-cleaning' ? (
+                                    <span className="px-3 py-1 bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black tracking-widest rounded-md uppercase flex items-center gap-1.5 shadow-sm">🧹 Laporan Cleaning / OB</span>
+                                  ) : (
+                                    <>
+                                        {selectedTask.dueDate < getNowStr() && selectedTask.status !== 'done' && (
+                                          <Badge type="overdue">OVERDUE (TERLAMBAT)</Badge>
+                                        )}
+                                        <Badge type={selectedTask.status}>{String(selectedTask.status).replace('-', ' ').toUpperCase()}</Badge>
+                                        <Badge type={selectedTask.priority}>PRIORITAS {selectedTask.priority.toUpperCase()}</Badge>
+                                    </>
+                                  )}
+                                </div>
+                                
+                                <h2 className="text-xl md:text-3xl font-black text-slate-900 leading-tight">{selectedTask.title}</h2>
+                                
+                                  {selectedTask.status === 'laporan-cleaning' ? (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 my-6 p-4 bg-emerald-50 rounded-2xl border border-emerald-200 shadow-sm">
+                                      <div className="flex flex-col">
+                                        <span className="text-[9px] font-black text-emerald-600 uppercase tracking-widest mb-1">Dikirim / Diselesaikan Pada</span>
+                                        <span className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                                          <CheckCircle2 className="w-3.5 h-3.5"/> 
+                                          {selectedTask.completed_at ? formatDateTime(selectedTask.completed_at) : (selectedTask.created_at ? formatDateTime(selectedTask.created_at) : '-')}
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-col border-t md:border-t-0 md:border-l border-emerald-200 pt-3 md:pt-0 md:pl-4">
+                                        <span className="text-[9px] font-black text-emerald-600 uppercase tracking-widest mb-1">Dilaporkan Oleh</span>
+                                        <span className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                                          <Users className="w-3.5 h-3.5"/> 
+                                          {getUserName(selectedTask.assignedBy)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 my-6 p-4 bg-white rounded-2xl border border-slate-200 shadow-sm">
+                                      <div className="flex flex-col">
+                                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Diberikan Pada</span>
+                                        <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                                          <Calendar className="w-3.5 h-3.5 text-blue-500"/> 
+                                          {selectedTask.created_at ? formatDateTime(selectedTask.created_at) : '-'}
+                                        </span>
+                                      </div>
+                                      
+                                      <div className="flex flex-col border-l border-slate-100 pl-3 md:pl-4">
+                                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Batas Waktu (Deadline)</span>
+                                        <span className={`text-xs font-bold flex items-center gap-1.5 ${selectedTask.dueDate < getNowStr() && selectedTask.status !== 'done' ? 'text-red-600' : 'text-slate-700'}`}>
+                                          <Clock className="w-3.5 h-3.5"/> {formatDateTime(selectedTask.dueDate)}
+                                        </span>
+                                      </div>
+                                      
+                                      <div className="flex flex-col pt-3 md:pt-0 md:border-l border-slate-100 md:pl-4 col-span-2 md:col-span-1">
+                                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Tgl Selesai</span>
+                                        <span className={`text-xs font-bold flex items-center gap-1.5 ${selectedTask.status === 'done' ? 'text-emerald-600' : 'text-slate-400'}`}>
+                                          <CheckCircle2 className="w-3.5 h-3.5"/> {selectedTask.completed_at ? formatDateTime(selectedTask.completed_at) : '-'}
+                                        </span>
+                                      </div>
+                                      
+                                      <div className="flex flex-col pt-3 md:pt-0 border-l border-slate-100 pl-3 md:pl-4 col-span-2 md:col-span-1">
+                                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Di-Approve</span>
+                                        <span className={`text-xs font-bold flex items-center gap-1.5 ${selectedTask.approved_by ? 'text-blue-600' : 'text-slate-400'}`}>
+                                          <ShieldCheck className="w-3.5 h-3.5"/> {selectedTask.approved_by ? getUserName(selectedTask.approved_by) : '-'}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  )}
+          
+                                {/* --- TOMBOL & FORM PERPANJANG WAKTU --- */}
+                                {selectedTask.status !== 'done' && selectedTask.status !== 'laporan-cleaning' && (
+                                  <div className="mb-6">
+                                    {!isExtending ? (
+                                      <button onClick={() => setIsExtending(true)} className="text-[10px] font-bold text-orange-600 bg-orange-50 border border-orange-200 hover:bg-orange-100 px-3 py-2 rounded-xl flex items-center gap-1.5 transition-colors shadow-sm w-fit">
+                                        <Clock className="w-4 h-4"/> Ajukan Perpanjangan Waktu (Extend Deadline)
+                                      </button>
+                                    ) : (
+                                      <form onSubmit={handleExtendDeadline} className="bg-orange-50 border border-orange-200 p-4 rounded-2xl shadow-sm animate-in zoom-in-95 duration-200">
+                                        <h4 className="font-black text-orange-800 text-xs mb-3 flex items-center gap-1.5"><Clock className="w-4 h-4"/> Form Pengajuan Perpanjangan Deadline</h4>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+                                          <div>
+                                            <label className="block text-[9px] font-black text-orange-700 uppercase tracking-widest mb-1.5">Pilih Tenggat Waktu Baru</label>
+                                            <input required type="datetime-local" value={extendForm.date} onChange={e => setExtendForm({...extendForm, date: e.target.value})} className="w-full px-3 py-2 border border-orange-200 rounded-xl text-xs font-bold focus:outline-none focus:border-orange-500 bg-white" />
+                                          </div>
+                                          <div>
+                                            <label className="block text-[9px] font-black text-orange-700 uppercase tracking-widest mb-1.5">Alasan Keterlambatan</label>
+                                            <input required type="text" placeholder="Kenapa butuh tambahan waktu?" value={extendForm.reason} onChange={e => setExtendForm({...extendForm, reason: e.target.value})} className="w-full px-3 py-2 border border-orange-200 rounded-xl text-xs font-bold focus:outline-none focus:border-orange-500 bg-white" />
+                                          </div>
+                                        </div>
+                                        <div className="flex justify-end gap-2 pt-2 border-t border-orange-200/50 mt-2">
+                                          <button type="button" onClick={() => setIsExtending(false)} className="px-4 py-2 bg-white text-orange-600 border border-orange-200 rounded-xl text-[10px] font-bold hover:bg-orange-100 transition-colors">Batal</button>
+                                          <button type="submit" className="px-4 py-2 bg-orange-600 text-white rounded-xl text-[10px] font-black hover:bg-orange-700 shadow-sm transition-colors">Simpan & Ajukan</button>
+                                        </div>
+                                      </form>
+                                    )}
+                                  </div>
+                                )}
+
+                                <div className="text-slate-700 bg-white p-4 md:p-6 rounded-2xl border border-slate-200 font-medium text-xs md:text-sm leading-relaxed shadow-sm relative group">
+                                  <div className="flex justify-between items-center mb-3 border-b border-slate-100 pb-2">
+                                    <span className="block text-[10px] font-black text-blue-500 uppercase tracking-widest">Detail Pekerjaan:</span>
+                                    {!isEditingDesc && (
+                                      <button onClick={() => { setIsEditingDesc(true); setEditDescText(selectedTask.description || ''); }} className="text-[9px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-100 px-2.5 py-1.5 rounded-lg transition-colors flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100">
+                                        <Edit size={12}/> Edit Keterangan
+                                      </button>
+                                    )}
+                                  </div>
+                                  
+                                  {isEditingDesc ? (
+                                    <div className="animate-in fade-in zoom-in-95 duration-200">
+                                       <textarea rows="4" className="w-full border-2 border-blue-200 rounded-xl p-3 focus:outline-none focus:border-blue-500 text-sm mb-3 bg-slate-50 focus:bg-white transition-colors" value={editDescText} onChange={e => setEditDescText(e.target.value)} />
+                                       <div className="flex gap-2 justify-end">
+                                         <button onClick={() => setIsEditingDesc(false)} className="text-[10px] font-bold text-slate-500 px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors">Batal</button>
+                                         <button onClick={handleSaveDescription} className="text-[10px] font-black text-white px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors">Simpan Perubahan</button>
+                                       </div>
+                                    </div>
+                                  ) : (
+                                    <div className="whitespace-pre-wrap">{selectedTask.description || 'Tidak ada deskripsi tambahan.'}</div>
+                                  )}
+                                </div>
+                              </div>
+          
+                              {(getAssigneesArray(selectedTask.assignedTo).includes(currentUser?.id) || String(selectedTask.assignedBy) === String(currentUser?.id) || ['admin', 'direksi', 'manager'].includes(currentUser?.role)) && (
+                                  <div className="mt-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2">Update Status Pekerjaan</label>
+                                    <select 
+                                      value={selectedTask.status} 
+                                      onChange={(e) => handleStatusUpdate(selectedTask.id, e.target.value)}
+                                      disabled={currentUser?.role === 'staff' && selectedTask.status === 'waiting-approval'}
+                                      className="w-full px-3 py-2.5 md:px-4 md:py-3 border-2 border-slate-200 rounded-xl focus:border-blue-500 text-xs md:text-sm outline-none font-bold cursor-pointer disabled:bg-slate-100 disabled:cursor-not-allowed bg-slate-50 focus:bg-white transition-colors"
+                                    >
+                                      <option value="pending">Pending (Belum Dikerjakan)</option>
+                                      <option value="in-progress">In Progress (Sedang Diproses)</option>
+                                      <option value="done">Done (Selesai)</option>
+                                    </select>
+                                    {currentUser?.role === 'staff' && selectedTask.status === 'waiting-approval' && (
+                                      <p className="text-[9px] md:text-[10px] text-orange-500 mt-2 font-bold uppercase tracking-wider">
+                                        * Status terkunci: Menunggu persetujuan (Approval) Atasan.
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+          
+                              {((String(selectedTask.assignedBy) === String(currentUser.id) || currentUser.role === 'admin' || currentUser.tm_access_all_tasks) && selectedTask.status === 'waiting-approval') && (
+                                <div className="bg-orange-50 border-2 border-orange-200 p-4 rounded-2xl animate-pulse shadow-sm">
+                                  <p className="text-xs font-black text-orange-700 uppercase mb-3 text-center">Butuh Konfirmasi Penyelesaian</p>
+                                  <div className="grid grid-cols-2 gap-3">
+                                    <button onClick={() => handleApproveTask(selectedTask.id, true)} className="bg-emerald-600 text-white py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 hover:bg-emerald-700 shadow-md">
+                                      <Check className="w-4 h-4"/> Approve Selesai
+                                    </button>
+                                    <button onClick={() => handleApproveTask(selectedTask.id, false)} className="bg-white text-red-600 border border-red-200 py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 hover:bg-red-50 shadow-sm">
+                                      <X className="w-4 h-4"/> Tolak & Revisi
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+          
+                              <div className="bg-white p-4 md:p-6 rounded-2xl border border-slate-200 shadow-sm">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
+                                  <div>
+                                    <h4 className="font-black text-slate-800 flex items-center gap-2 text-sm md:text-base"><Paperclip className="w-4 h-4 text-blue-500"/> Lampiran Bukti</h4>
+                                    <p className="text-[9px] md:text-[10px] font-bold text-slate-400 mt-1 uppercase">PDF / JPG / PNG Max {configForm.maxUploadSize}MB</p>
+                                  </div>
+                                  
+                                  <div className="flex gap-2">
+                                    <input type="file" id="upload-bukti" multiple={true} onChange={handleFileUpload} disabled={isUploading} className="hidden" />
+                                    <label htmlFor={isUploading ? "" : "upload-bukti"} className={`text-[10px] md:text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors shadow-sm ${isUploading ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed' : 'bg-blue-50 text-blue-700 cursor-pointer hover:bg-blue-100 border border-blue-200'}`}>
+                                      {isUploading ? (<><Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" /> Proses...</>) : (<><Paperclip className="w-3.5 h-3.5"/> Galeri/Multi</>)}
+                                    </label>
+          
+                                    <input type="file" id="upload-kamera" accept="image/*" capture="environment" onChange={handleFileUpload} disabled={isUploading} className="hidden" />
+                                    <label htmlFor={isUploading ? "" : "upload-kamera"} className={`text-[10px] md:text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors shadow-sm ${isUploading ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed' : 'bg-slate-800 text-white cursor-pointer hover:bg-black border border-slate-900'}`}>
+                                      <Camera className="w-3.5 h-3.5"/> Kamera
+                                    </label>
+                                  </div>
+                                </div>
+          
+                                <div className="space-y-2">
+                                  {(selectedTask.attachments || []).map(file => {
+                                    const isImage = file.type?.startsWith('image/') || file.url?.match(/\.(jpeg|jpg|gif|png)$/i);
+                                    
+                                    return (
+                                    <div key={file.id} className="flex items-center justify-between p-3 border border-slate-100 rounded-xl bg-slate-50/50 hover:bg-slate-100 transition-colors">
+                                       <div className="flex items-center gap-3 overflow-hidden cursor-pointer" onClick={() => window.open(file.url, '_blank')}>
+                                          {isImage ? (
+                                             <img src={file.url} alt="preview" className="w-10 h-10 md:w-12 md:h-12 object-cover rounded-lg border border-slate-200 shadow-sm shrink-0" />
+                                          ) : (
+                                             <div className="p-2 bg-white rounded-lg border border-slate-200 shadow-sm shrink-0"><ImageIcon className="w-4 h-4 text-slate-400"/></div>
+                                          )}
+                                          
+                                          <div className="min-w-0">
+                                            <span className="text-xs font-bold text-slate-700 truncate block hover:text-blue-600">{file.name}</span>
+                                            <span className="text-[8px] font-bold text-slate-400 uppercase truncate">Oleh: {getUserName(file.uploaderId)}</span>
+                                          </div>
+                                       </div>
+                                       <div className="flex gap-2 shrink-0">
+                                         <button onClick={() => window.open(file.url, '_blank')} className="text-blue-600 p-1.5 hover:bg-blue-100 rounded-lg bg-white border border-slate-200 shadow-sm"><Download className="w-4 h-4"/></button>
+                                         {(String(file.uploaderId) === String(currentUser.id) || currentUser.role === 'admin') && (
+                                           <button onClick={() => handleDeleteAttachment(file.id, file.name)} className="text-red-600 p-1.5 hover:bg-red-100 rounded-lg bg-white border border-slate-200 shadow-sm"><Trash2 className="w-4 h-4"/></button>
+                                         )}
+                                       </div>
+                                    </div>
+                                  )})}
+                                  {(!selectedTask.attachments || selectedTask.attachments.length === 0) && (
+                                    <p className="text-center text-[10px] text-slate-400 font-bold uppercase py-4 border-2 border-dashed border-slate-100 rounded-xl">Belum Ada Lampiran</p>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+          
+                          {/* --- PANEL KANAN: KOLOM DISKUSI (MUNCUL JIKA isChatOpen TRUE) --- */}
+                          {isChatOpen && (
+                          <div className="w-full md:w-1/2 flex flex-col bg-slate-50 h-full md:h-full relative border-t md:border-t-0 animate-in slide-in-from-right-10 duration-300">
+                            <div className="px-5 py-4 md:px-6 md:py-5 border-b border-slate-200 flex justify-between items-center bg-white shadow-sm z-10 shrink-0">
+                              <div className="flex items-center gap-3">
+                                 <h3 className="font-black text-sm md:text-lg text-slate-800 flex items-center gap-2"><MessageSquare className="w-4 h-4 md:w-5 md:h-5 text-indigo-500" /> Kolom Diskusi Pesan</h3>
+                              </div>
+                              {/* Di HP bisa ditutup via icon ini */}
+                              <button type="button" onClick={() => setIsChatOpen(false)} className="p-1.5 md:hidden bg-slate-100 text-slate-600 hover:text-red-500 hover:bg-red-50 rounded-full border border-slate-200 transition-colors shadow-sm"><X className="w-4 h-4 md:w-5 md:h-5" /></button>
+                            </div>
+          
+                            <div className="flex-1 p-4 md:p-6 overflow-y-auto space-y-4 custom-scrollbar bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] bg-fixed opacity-95">
+                              {(!Array.isArray(selectedTask?.comments) || selectedTask.comments.length === 0) && (
+                                 <div className="h-full flex flex-col items-center justify-center text-center opacity-60">
+                                    <MessageSquare className="w-12 h-12 text-slate-300 mb-3"/>
+                                    <p className="text-xs font-bold text-slate-500">Belum ada diskusi. Mulai percakapan sekarang!</p>
+                                 </div>
+                              )}
+                              {(Array.isArray(selectedTask?.comments) ? selectedTask.comments : []).map((chat, idx) => {
+                                const isMe = String(chat?.userId) === String(currentUser?.id);
+                                const isEditingThis = editingMsgId === chat.id;
+
+                                // Jika ini adalah log otomatis dari sistem (seperti perpanjangan waktu)
+                                if (chat.isSystem) {
+                                  return (
+                                     <div key={chat.id || idx} className="flex justify-center my-4 w-full">
+                                        <div className="bg-orange-50 border border-orange-200/60 text-orange-900 text-[10px] md:text-[11px] font-medium p-3 rounded-2xl shadow-sm max-w-[90%] md:max-w-[75%] relative overflow-hidden">
+                                          <div className="absolute left-0 top-0 bottom-0 w-1 bg-orange-400"></div>
+                                          <div className="flex flex-col gap-1 ml-1">
+                                            <span className="font-black flex items-center gap-1.5"><Clock className="w-3.5 h-3.5 text-orange-500"/> LOG SISTEM • {chat.timestamp}</span>
+                                            <span className="whitespace-pre-wrap mt-0.5 leading-relaxed">{chat.text}</span>
+                                            <span className="text-[8px] font-black text-orange-400/80 uppercase tracking-widest mt-1">Dieksekusi oleh: {getUserName(chat.userId)}</span>
+                                          </div>
+                                        </div>
+                                     </div>
+                                  );
+                                }
+          
+                                return (
+                                  <div key={chat.id || idx} className={`flex flex-col group ${isMe ? 'items-end' : 'items-start'}`}>
+                                    
+                                    {/* Buble Chat Text / Input Edit */}
+                                    {isEditingThis ? (
+                                       <div className="w-[85%] bg-white border-2 border-indigo-200 rounded-2xl p-3 shadow-lg animate-in zoom-in-95">
+                                         <textarea 
+                                            value={editMsgText} 
+                                            onChange={(e) => setEditMsgText(e.target.value)}
+                                            className="w-full text-xs md:text-sm focus:outline-none resize-none bg-transparent mb-2"
+                                            rows="2"
+                                            autoFocus
+                                         />
+                                         <div className="flex justify-end gap-2 border-t border-slate-100 pt-2">
+                                            <button onClick={() => setEditingMsgId(null)} className="text-[10px] font-bold text-slate-500 px-3 py-1.5 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors">Batal</button>
+                                            <button onClick={() => handleSaveEditMessage(chat.id)} className="text-[10px] font-black text-white px-3 py-1.5 bg-indigo-600 rounded-lg hover:bg-indigo-700 shadow-sm transition-colors">Simpan Pesan</button>
+                                         </div>
+                                       </div>
+                                    ) : (
+                                       <div className={`p-3 md:p-4 rounded-[1.2rem] shadow-sm max-w-[85%] relative ${isMe ? 'bg-indigo-600 text-white rounded-br-none' : 'bg-white border border-slate-200 text-slate-800 rounded-bl-none'}`}>
+                                         <p className="text-[11px] md:text-sm font-medium leading-relaxed whitespace-pre-wrap">{chat?.text || ''}</p>
+                                         
+                                         {/* Tombol Edit/Hapus Pesan (Muncul Saat Hover jika milik sendiri) */}
+                                         {isMe && (
+                                            <div className="absolute top-0 -left-16 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity bg-white p-1 rounded-lg border border-slate-200 shadow-sm">
+                                              <button onClick={() => { setEditingMsgId(chat.id); setEditMsgText(chat.text); }} className="p-1 text-slate-400 hover:text-blue-600 rounded transition-colors"><Edit size={12}/></button>
+                                              <button onClick={() => handleDeleteMessage(chat.id)} className="p-1 text-slate-400 hover:text-red-500 rounded transition-colors"><Trash2 size={12}/></button>
+                                            </div>
+                                         )}
+                                       </div>
+                                    )}
+          
+                                    <span className="text-[8px] md:text-[9px] font-black tracking-widest text-slate-400 mt-1.5 px-1 uppercase">
+                                       {isMe ? 'Anda' : getUserName(chat?.userId)} • {chat?.timestamp || ''} {chat?.isEdited && <span className="text-indigo-400 italic">(Diedit)</span>}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              <div ref={chatEndRef} />
+                            </div>
+          
+                            {/* FLOATING INPUT FORM (Lebih Elegan & Tidak Menempel Bawah) */}
+                            <div className="p-4 md:p-6 bg-gradient-to-t from-slate-100 to-transparent shrink-0">
+                              <form onSubmit={handleAddComment} className="flex items-end gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-[0_8px_30px_rgba(0,0,0,0.06)] focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/10 transition-all">
+                                <textarea 
+                                  value={newComment} 
+                                  onChange={(e) => setNewComment(e.target.value)} 
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                       e.preventDefault();
+                                       if (newComment.trim()) handleAddComment(e);
+                                    }
+                                  }}
+                                  placeholder="Ketik balasan Anda di sini... (Shift+Enter untuk baris baru)" 
+                                  className="flex-1 px-3 py-2 border-none focus:ring-0 resize-none max-h-32 text-xs md:text-sm bg-transparent font-medium text-slate-700 outline-none" 
+                                  rows="1"
+                                />
+                                <button type="submit" disabled={!newComment.trim()} className="bg-indigo-600 text-white p-3 rounded-xl hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed transform active:scale-95 shadow-md shrink-0 transition-all mb-0.5 mr-0.5">
+                                   <Send className="w-4 h-4 md:w-5 md:h-5 ml-0.5" />
+                                </button>
+                              </form>
+                            </div>
+                          </div>
+                          )}
+          
+                        </div>
+                      </div>
+                    )}
+
           {/* === MODAL 2: TUGAS BARU === */}
           {isModalOpen && (
             <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[80] flex justify-end md:justify-center items-end md:items-center md:p-4 print:hidden">
@@ -3264,6 +4360,25 @@ export default function TaskManagement() {
                       {/* === FORM TUGAS REGULER === */}
                       {taskFormType === 'regular' && (
                         <>
+                          <div className={`grid ${newTask.projectCode ? 'grid-cols-2' : 'grid-cols-1'} gap-3 md:gap-5 mb-4 transition-all duration-300`}>
+                            <div>
+                              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Kode Project (Opsional)</label>
+                              <select className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-blue-500 text-xs md:text-sm outline-none font-bold cursor-pointer bg-slate-50 focus:bg-white transition-colors" value={newTask.projectCode || ''} onChange={e => setNewTask({...newTask, projectCode: e.target.value, taskCode: ''})}>
+                                <option value="">-- Tanpa Kode --</option>
+                                {(sysConfig.projectCodes || '').split(',').map(c => c.trim()).filter(Boolean).map(c => <option key={c} value={c}>{c}</option>)}
+                              </select>
+                            </div>
+                            
+                            {newTask.projectCode && (
+                              <div className="animate-in fade-in zoom-in-95 duration-300">
+                                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Kode Tugas / Insiden</label>
+                                <select required className="w-full px-3 py-2.5 border-2 border-indigo-200 rounded-xl focus:border-indigo-500 text-xs md:text-sm outline-none font-bold cursor-pointer bg-indigo-50 focus:bg-white transition-colors text-indigo-900" value={newTask.taskCode || ''} onChange={e => setNewTask({...newTask, taskCode: e.target.value})}>
+                                  <option value="">-- Pilih Kode Tugas --</option>
+                                  {(sysConfig.taskCodes || '').split(',').map(c => c.trim()).filter(Boolean).map(c => <option key={c} value={c}>{c}</option>)}
+                                </select>
+                              </div>
+                            )}
+                          </div>
                           <div>
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Judul Pekerjaan</label>
                             <input required type="text" className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-blue-500 text-xs md:text-sm outline-none font-bold" value={newTask.title} onChange={e => setNewTask({...newTask, title: e.target.value})}/>
@@ -3289,11 +4404,28 @@ export default function TaskManagement() {
                               </div>
                               <div className="max-h-32 md:max-h-40 overflow-y-auto border-2 border-white rounded-xl p-2 space-y-1 bg-white shadow-inner custom-scrollbar">
                                 {users.filter(u => {
+                                   if (u.isResign) return false; // Karyawan Resign hilang dari pilihan delegasi
+                                   if (String(u.id) === String(currentUser?.id)) return false; // Sembunyikan diri sendiri saat mode delegasi ke orang lain
                                    let hasAccess = false;
                                    if (currentUser?.role === 'direksi' || currentUser?.role === 'admin' || currentUser?.tm_access_all_tasks) hasAccess = (u.role === 'manager' || u.role === 'staff');
                                    else if (currentUser?.role === 'manager' || currentUser?.tm_monitor_division) hasAccess = (u.role === 'staff' || u.role === 'manager'); 
                                    else hasAccess = (u.role === 'staff');
                                    if (!hasAccess) return false;
+                                   
+                                   // ATURAN PEMBATASAN WILAYAH DIVISI UNTUK STAFF
+                                   if (currentUser?.role === 'staff' && !currentUser?.tm_access_all_tasks) {
+                                      if (u.division !== currentUser.division) return false;
+                                   } else if (currentUser?.role !== 'admin' && !currentUser?.tm_access_all_tasks) {
+                                      const getDepartment = (divName) => {
+                                         const div = divisions.find(d => d.name === divName);
+                                         return div ? div.department_name : divName;
+                                      };
+                                      const myDept = getDepartment(currentUser?.division);
+                                      const uDept = getDepartment(u.division);
+                                      const allowedCustom = currentUser?.accessible_divisions || [];
+                                      if (uDept !== myDept && u.division !== currentUser?.division && !allowedCustom.includes(uDept) && !allowedCustom.includes(u.division)) return false;
+                                   }
+
                                    if (recipientSearchQuery) return u.name.toLowerCase().includes(recipientSearchQuery.toLowerCase());
                                    return true;
                                 }).map(user => (
@@ -3348,32 +4480,47 @@ export default function TaskManagement() {
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Keterangan Tambahan (Opsional)</label>
                             <textarea rows="3" placeholder="Contoh: Lantai lobi sudah dipel dan kaca dibersihkan..." className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-emerald-500 text-xs md:text-sm outline-none resize-none font-medium" value={newTask.description} onChange={e => setNewTask({...newTask, description: e.target.value})}></textarea>
                           </div>
-                          
-                          <div className="p-4 border-2 border-dashed border-slate-200 rounded-xl bg-slate-50">
-                            <div className="flex items-center justify-between mb-3">
-                              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest">Upload Foto Laporan OB *</label>
-                              <div className="flex gap-2">
-                                <input type="file" id="upload-foto-cleaning" accept="image/*" onChange={handleUploadCleaningPhoto} disabled={isUploadingPhoto} className="hidden" />
-                                <label htmlFor={isUploadingPhoto ? "" : "upload-foto-cleaning"} className={`text-[10px] font-bold px-3 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm ${isUploadingPhoto ? 'bg-slate-200 text-slate-500' : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'}`}>
-                                  {isUploadingPhoto ? 'Proses Upload...' : <><Camera className="w-4 h-4"/> Tambah Foto</>}
-                                </label>
-                              </div>
-                            </div>
-                            <div className="flex flex-col gap-2 mt-3">
-                              {cleaningPhotos.map(photo => (
-                                <div key={photo.id} className="flex items-center justify-between p-2 bg-white rounded-lg border border-slate-200 shadow-sm gap-3">
-                                  <div className="flex items-center gap-3 overflow-hidden">
-                                    <img src={photo.url} alt="preview" className="w-10 h-10 object-cover rounded-md border border-slate-200 shrink-0" />
-                                    <span className="text-xs font-bold text-slate-600 truncate">{photo.name}</span>
-                                  </div>
-                                  <button type="button" onClick={() => setCleaningPhotos(cleaningPhotos.filter(p => p.id !== photo.id))} className="text-red-500 hover:bg-red-50 p-1.5 rounded-md shrink-0"><X className="w-4 h-4"/></button>
-                                </div>
-                              ))}
-                              {cleaningPhotos.length === 0 && <p className="text-[10px] text-slate-400 font-bold text-center py-4">Belum ada foto. Wajib lampirkan minimal 1 foto hasil kerja.</p>}
-                            </div>
-                          </div>
                         </>
                       )}
+
+                      {/* === AREA UPLOAD LAMPIRAN UNTUK SEMUA TUGAS === */}
+                      <div className="p-4 border-2 border-dashed border-slate-200 rounded-xl bg-slate-50 mt-4">
+                        <div className="flex items-center justify-between mb-3">
+                          <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest">
+                            {taskFormType === 'cleaning' ? 'Upload Foto Laporan OB *' : 'Lampiran Dokumen / Foto (Opsional)'}
+                          </label>
+                          <div className="flex gap-2">
+                            <input type="file" id="upload-foto-cleaning" multiple={true} onChange={handleUploadCleaningPhoto} disabled={isUploadingPhoto} className="hidden" />
+                            <label htmlFor={isUploadingPhoto ? "" : "upload-foto-cleaning"} className={`text-[10px] font-bold px-3 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm ${isUploadingPhoto ? 'bg-slate-200 text-slate-500' : 'bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200'}`}>
+                              {isUploadingPhoto ? <><Loader2 className="w-3 h-3 animate-spin"/> Uploading...</> : <><Paperclip className="w-4 h-4"/> Galeri/Multi</>}
+                            </label>
+
+                            <input type="file" id="upload-kamera-baru" accept="image/*" capture="environment" onChange={handleUploadCleaningPhoto} disabled={isUploadingPhoto} className="hidden" />
+                            <label htmlFor={isUploadingPhoto ? "" : "upload-kamera-baru"} className={`text-[10px] font-bold px-3 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm ${isUploadingPhoto ? 'bg-slate-200 text-slate-500' : 'bg-slate-900 text-white hover:bg-black'}`}>
+                              <Camera className="w-4 h-4"/> Kamera
+                            </label>
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-2 mt-3">
+                          {cleaningPhotos.map(photo => {
+                            const isPdf = photo.name.endsWith('.pdf') || photo.type === 'application/pdf';
+                            return (
+                              <div key={photo.id} className="flex items-center justify-between p-2 bg-white rounded-lg border border-slate-200 shadow-sm gap-3">
+                                <div className="flex items-center gap-3 overflow-hidden">
+                                  {isPdf ? (
+                                    <div className="w-10 h-10 flex items-center justify-center bg-red-50 text-red-500 rounded-md border border-red-100 shrink-0"><FileText className="w-5 h-5"/></div>
+                                  ) : (
+                                    <img src={photo.url} alt="preview" className="w-10 h-10 object-cover rounded-md border border-slate-200 shrink-0" />
+                                  )}
+                                  <span className="text-xs font-bold text-slate-600 truncate">{photo.name}</span>
+                                </div>
+                                <button type="button" onClick={() => setCleaningPhotos(cleaningPhotos.filter(p => p.id !== photo.id))} className="text-red-500 hover:bg-red-50 p-1.5 rounded-md shrink-0"><X className="w-4 h-4"/></button>
+                              </div>
+                            )
+                          })}
+                          {cleaningPhotos.length === 0 && <p className="text-[10px] text-slate-400 font-bold text-center py-4">{taskFormType === 'cleaning' ? 'Belum ada foto. Wajib lampirkan minimal 1 foto.' : 'Belum ada lampiran yang dipilih.'}</p>}
+                        </div>
+                      </div>
                   </div>
                   <div className="p-4 md:p-6 flex justify-end gap-2 md:gap-3 border-t border-slate-100 bg-slate-50 pb-10 shrink-0">
                       <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2.5 md:px-5 md:py-2.5 text-slate-500 hover:bg-slate-200 rounded-xl font-bold text-xs md:text-sm">Batal</button>
@@ -3838,6 +4985,246 @@ export default function TaskManagement() {
           </div>
         </div>
 
+        {/* --- TEMPLATE CETAK PDF SATUAN --- */}
+        {selectedTask && isGeneratingSinglePDF && (() => {
+          const assigneesIds = getAssigneesArray(selectedTask.assignedTo);
+          const firstAssignee = users.find(u => String(u.id) === String(assigneesIds[0]));
+          const picDivision = firstAssignee?.division || '-';
+          const creatorUser = users.find(u => String(u.id) === String(selectedTask.assignedBy));
+          const nowLocalStr = getNowStr();
+          const isOverdue = selectedTask.dueDate && selectedTask.dueDate < nowLocalStr && selectedTask.status !== 'done' && selectedTask.status !== 'laporan-cleaning';
+          const isDoneLate = selectedTask.status === 'done' && selectedTask.dueDate && selectedTask.completed_at && selectedTask.completed_at > selectedTask.dueDate;
+
+          const imageAttachments = (selectedTask.attachments || []).filter(isImageFile);
+
+          return (
+            <div className="absolute top-0 left-0 w-full min-h-screen bg-white z-[999] py-4">
+              <div
+                id="single-task-pdf-content"
+                className="w-[718px] max-w-[718px] mx-auto pt-1 px-1 pb-8 bg-white text-slate-900 overflow-visible"
+              >
+                {/* KOP SURAT KORPORAT RESMI */}
+                <div className="border-b-[3px] border-slate-900 pb-3.5 mb-1 flex justify-between items-center gap-4 pdf-no-break">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-14 h-14 flex items-center justify-center shrink-0">
+                      <img src="/Logo_apps.png" alt="Logo" className="w-full h-full object-contain" />
+                    </div>
+                    <div>
+                      <h1 className="text-xl font-black text-slate-900 tracking-tight uppercase leading-none">{sysConfig.brandName}</h1>
+                      <p className="text-[10px] font-semibold text-slate-600 mt-1.5 leading-snug">
+                        Komp. Ruko BSD Sektor VII, Jl. Pahlawan Seribu No.63 - 64 Blok RN,<br />
+                        Lengkong Wetan, Kec. Serpong, Kota Tangerang Selatan, Banten 15310
+                      </p>
+                      <p className="text-[10px] font-bold text-slate-700 mt-0.5">Telp: 0800 1778889</p>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="inline-block bg-slate-900 text-white text-[8px] font-black uppercase tracking-widest px-2.5 py-1 rounded pb-1.5">
+                      DOKUMEN PELAPORAN PEKERJAAN
+                    </span>
+                    <p className="text-[9px] font-bold text-slate-500 mt-1">Ref ID: #TASK-{selectedTask.id}</p>
+                    <p className="text-[8px] font-semibold text-slate-400">
+                      Dicetak: {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
+                    </p>
+                  </div>
+                </div>
+                <div className="border-b border-amber-500 mb-5"></div>
+
+                {/* JUDUL FORM LAPORAN */}
+                <div className="text-center mb-5 pdf-no-break">
+                  <h2 className="text-base font-black text-slate-900 uppercase tracking-[0.15em]">
+                    {selectedTask.status === 'laporan-cleaning'
+                      ? 'FORMULIR LAPORAN KEBERSIHAN (OB)'
+                      : 'FORMULIR LAPORAN DETAIL PEKERJAAN'}
+                  </h2>
+                  <div className="w-56 h-[1.5px] bg-slate-800 mx-auto my-1"></div>
+                  <p className="text-[10px] text-slate-600 font-bold uppercase tracking-wider">
+                    Status Saat Ini:{' '}
+                    <span className={
+                      selectedTask.status === 'done' || selectedTask.status === 'laporan-cleaning'
+                        ? 'text-emerald-700 font-black'
+                        : isOverdue
+                        ? 'text-red-600 font-black'
+                        : 'text-blue-700 font-black'
+                    }>
+                      {selectedTask.status === 'done'
+                        ? `SELESAI ${isDoneLate ? '(TERLAMBAT)' : '(TEPAT WAKTU)'}`
+                        : selectedTask.status === 'laporan-cleaning'
+                        ? 'SELESAI (LAPORAN OB)'
+                        : isOverdue
+                        ? `${selectedTask.status.toUpperCase()} - OVERDUE`
+                        : selectedTask.status.replace('-', ' ').toUpperCase()}
+                    </span>
+                  </p>
+                </div>
+
+                {/* BAGIAN I: TABEL INFORMASI PEKERJAAN */}
+                <div className="mb-5 pdf-no-break">
+                  <h3 className="text-[10px] font-black text-slate-800 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                    I. Informasi & Identitas Pekerjaan
+                  </h3>
+                  <div className="w-full border border-slate-400">
+                    <div className="flex w-full border-b border-slate-300 text-[10px] pdf-no-break">
+                      <div className="w-[24%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Judul Pekerjaan
+                      </div>
+                      <div className="w-[76%] px-3 py-2 font-black text-slate-900 break-words leading-snug">
+                        {selectedTask.title}
+                      </div>
+                    </div>
+
+                    <div className="flex w-full border-b border-slate-300 text-[9.5px] pdf-no-break">
+                      <div className="w-[24%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Diberikan Oleh
+                      </div>
+                      <div className="w-[32%] px-3 py-2 font-bold text-slate-800 border-r border-slate-300 uppercase break-words">
+                        {getUserName(selectedTask.assignedBy)} {creatorUser?.division ? `(${creatorUser.division})` : ''}
+                      </div>
+                      <div className="w-[20%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Prioritas Tugas
+                      </div>
+                      <div className={`w-[24%] px-3 py-2 font-black uppercase ${
+                        selectedTask.priority === 'high' ? 'text-red-600' : selectedTask.priority === 'medium' ? 'text-blue-700' : 'text-slate-700'
+                      }`}>
+                        {selectedTask.priority.toUpperCase()}
+                      </div>
+                    </div>
+
+                    <div className="flex w-full border-b border-slate-300 text-[9.5px] pdf-no-break">
+                      <div className="w-[24%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Pelaksana (PIC)
+                      </div>
+                      <div className="w-[32%] px-3 py-2 font-bold text-blue-700 border-r border-slate-300 uppercase break-words">
+                        {getAssigneesNames(selectedTask.assignedTo)}
+                      </div>
+                      <div className="w-[20%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Divisi Terkait
+                      </div>
+                      <div className="w-[24%] px-3 py-2 font-bold text-slate-800 uppercase break-words">
+                        {picDivision}
+                      </div>
+                    </div>
+
+                    <div className="flex w-full border-b border-slate-300 text-[9.5px] pdf-no-break">
+                      <div className="w-[24%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Waktu Diberikan
+                      </div>
+                      <div className="w-[32%] px-3 py-2 font-bold text-slate-800 border-r border-slate-300">
+                        {selectedTask.created_at ? formatDateTime(selectedTask.created_at) : '-'}
+                      </div>
+                      <div className="w-[20%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Batas Waktu
+                      </div>
+                      <div className={`w-[24%] px-3 py-2 font-black ${isOverdue ? 'text-red-600' : 'text-slate-800'}`}>
+                        {selectedTask.dueDate ? formatDateTime(selectedTask.dueDate) : '-'}
+                      </div>
+                    </div>
+
+                    <div className="flex w-full text-[9.5px] pdf-no-break">
+                      <div className="w-[24%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Waktu Selesai
+                      </div>
+                      <div className="w-[32%] px-3 py-2 font-black text-emerald-700 border-r border-slate-300">
+                        {selectedTask.completed_at ? formatDateTime(selectedTask.completed_at) : 'Belum Selesai'}
+                      </div>
+                      <div className="w-[20%] bg-slate-100 px-3 py-2 font-black text-slate-700 border-r border-slate-300 uppercase shrink-0">
+                        Di-Approve Oleh
+                      </div>
+                      <div className="w-[24%] px-3 py-2 font-bold text-slate-800 uppercase break-words">
+                        {selectedTask.approved_by ? getUserName(selectedTask.approved_by) : '-'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* BAGIAN II: DETAIL DESKRIPSI / CATATAN PEKERJAAN */}
+                <div className="mb-5 pdf-no-break">
+                  <h3 className="text-[10px] font-black text-slate-800 uppercase tracking-wider mb-2">
+                    II. Rincian & Catatan Pekerjaan
+                  </h3>
+                  <div className="w-full border border-slate-400 bg-slate-50/60 p-3.5 min-h-[80px]">
+                    <p className="text-[10px] font-semibold text-slate-800 whitespace-pre-wrap leading-relaxed break-words">
+                      {selectedTask.description || 'Tidak ada catatan atau deskripsi tambahan pada pekerjaan ini.'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* BAGIAN III: DOKUMENTASI FOTO LAMPIRAN */}
+                <div className="mb-6">
+                  <div className="flex items-center justify-between mb-2 pdf-no-break">
+                    <h3 className="text-[10px] font-black text-slate-800 uppercase tracking-wider">
+                      III. Dokumentasi & Lampiran Bukti Foto
+                    </h3>
+                    <span className="text-[9px] font-bold text-slate-500">
+                      Total Lampiran Foto: {imageAttachments.length} Foto
+                    </span>
+                  </div>
+
+                  {imageAttachments.length === 0 ? (
+                    <div className="w-full border border-slate-300 bg-slate-50/40 py-6 text-center text-[9.5px] font-bold text-slate-400 pdf-no-break">
+                      Tidak ada lampiran foto dokumentasi pada pekerjaan ini.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3.5">
+                      {imageAttachments.map((img, idx) => {
+                        const imgSrc = pdfTaskImages[img.id || img.url] || img.url;
+                        return (
+                          <div
+                            key={img.id || idx}
+                            className="border border-slate-400 bg-white p-2 flex flex-col justify-between pdf-no-break"
+                          >
+                            <div className="w-full h-[190px] bg-slate-100 flex items-center justify-center overflow-hidden border border-slate-200">
+                              <img
+                                src={imgSrc}
+                                alt={img.name || `Foto ${idx + 1}`}
+                                className="max-w-full max-h-full object-contain"
+                                crossOrigin="anonymous"
+                              />
+                            </div>
+                            <div className="pt-2 mt-1.5 border-t border-slate-200 flex items-center justify-between gap-2 text-[8.5px]">
+                              <span className="font-black text-slate-800 truncate pb-2">
+                                Foto {idx + 1}: {img.name || 'Dokumentasi'}
+                              </span>
+                              <span className="font-bold text-slate-500 shrink-0 uppercase">
+                                Oleh: {getUserName(img.uploaderId)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* BAGIAN IV: BLOK PENGESAHAN / TANDA TANGAN */}
+                <div className="flex justify-between items-end pt-6 pb-4 px-8 border-t border-slate-300 pdf-no-break">
+                  <div className="text-center w-52">
+                    <p className="text-[10px] font-bold text-slate-700 leading-snug">
+                      Mengetahui / Menyetujui,<br />
+                      <span className="font-black text-slate-900">Pemberi Tugas / Atasan</span>
+                    </p>
+                    <div className="h-14"></div>
+                    <p className="font-black text-slate-900 border-t border-slate-800 pt-1.5 pb-1 uppercase text-[10px] leading-normal">
+                      {selectedTask.approved_by ? getUserName(selectedTask.approved_by) : getUserName(selectedTask.assignedBy)}
+                    </p>
+                  </div>
+
+                  <div className="text-center w-52">
+                    <p className="text-[10px] font-bold text-slate-700 leading-snug">
+                      Tangerang Selatan, {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}<br />
+                      <span className="font-black text-slate-900">Pelaksana Pekerjaan (PIC)</span>
+                    </p>
+                    <div className="h-14"></div>
+                    <p className="font-black text-slate-900 border-t border-slate-800 pt-1.5 pb-1 uppercase text-[10px] leading-normal">
+                      {getAssigneesNames(selectedTask.assignedTo).split(',')[0]}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* === MODAL BACKUP & RESET DATABASE === */}
         {isBackupModalOpen && (
           <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[90] flex justify-center items-center p-4 print:hidden">
@@ -3902,6 +5289,7 @@ export default function TaskManagement() {
         .custom-scrollbar::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 10px; }
         .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
         .mb-safe { margin-bottom: env(safe-area-inset-bottom); }
+        .pdf-no-break { page-break-inside: avoid !important; break-inside: avoid !important; }
 
         @media print {
           @page { size: A4 portrait; margin: 1cm; }
