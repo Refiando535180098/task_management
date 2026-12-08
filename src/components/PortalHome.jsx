@@ -1681,137 +1681,158 @@ const PortalHome = () => {
                </div>
             </div>
 
-            {/* KERTAS SLIP GAJI (AREA YANG AKAN DIJADIKAN PDF) */}
-            <div id="official-payslip-print" className="p-8 md:p-12 bg-white text-black font-sans" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
-               <div className="border-[3px] border-black p-4 mb-6 relative flex flex-col items-center justify-center bg-green-50/30">
-                  <div className="absolute left-4 top-4 w-20 h-20 flex flex-col items-center justify-center">
-                    <img src="/Logo_apps.png" alt="Logo" className="w-12 h-12 object-contain" />
+            {/* KERTAS SLIP GAJI (FORMAT RESMI PERUSAHAAN) */}
+            {(() => {
+              const rawDetails = Array.isArray(selectedPayslip.custom_details) ? selectedPayslip.custom_details : [];
+              const savedMeta = rawDetails.find(c => c && c.type === 'meta') || {};
+
+              const formatNum = (val) => {
+                const n = Number(val) || 0;
+                return n === 0 ? '-' : n.toLocaleString('id-ID');
+              };
+
+              const formatMonthTitle = (ym) => {
+                if (!ym || !/^\d{4}-\d{2}$/.test(String(ym).trim())) return ym || '-';
+                const [y, m] = String(ym).trim().split('-');
+                const bulan = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+                return `${bulan[Number(m) - 1] || m} ${y}`;
+              };
+
+              const baseVal = Number(selectedPayslip?.base_salary) || 0;
+              const netVal = Number(selectedPayslip?.net_salary) || 0;
+
+              const uploadedEarnings = rawDetails
+                .filter(c => c && c.type === 'earning' && Number(c.amount) > 0)
+                .map(e => ({ name: e.name, amount: Number(e.amount) }));
+
+              const earnings = [];
+              if (baseVal > 0 || uploadedEarnings.length === 0) {
+                earnings.push({ name: 'Basic Salary', amount: baseVal });
+              }
+              earnings.push(...uploadedEarnings);
+
+              const deductions = rawDetails
+                .filter(c => c && c.type === 'deduction' && Number(c.amount) > 0)
+                .map(d => ({ name: d.name, amount: Number(d.amount) }));
+
+              const benefits = rawDetails
+                .filter(c => c && c.type === 'benefit' && Number(c.amount) > 0)
+                .map(b => ({ name: b.name, amount: Number(b.amount) }));
+
+              const totalEarning = earnings.reduce((sum, e) => sum + e.amount, 0);
+              const totalDeduction = deductions.reduce((sum, d) => sum + d.amount, 0);
+              const totalBenefit = benefits.reduce((sum, b) => sum + b.amount, 0);
+              const actualNet = netVal || Math.max(0, totalEarning - totalDeduction);
+              const maxRows = Math.max(earnings.length, deductions.length, 1);
+
+              return (
+                <div id="official-payslip-print" className="p-6 md:p-8 bg-white text-black mx-auto w-full max-w-[760px]" style={{ fontFamily: 'Calibri, Arial, Helvetica, sans-serif' }}>
+                  <div className="border-[2px] border-black bg-white">
+                    <div className="bg-[#ebf1de] border-b-[2px] border-black px-5 py-3 relative flex items-center justify-center min-h-[82px]">
+                      <div className="absolute left-5 top-1/2 -translate-y-1/2 flex flex-col items-center">
+                        <img src="/Logo_apps.png" alt="Logo" className="w-12 h-12 object-contain" />
+                        <span className="text-[7px] font-black tracking-widest text-black uppercase mt-0.5 leading-none">SYNTEGRA</span>
+                      </div>
+                      <div className="text-center leading-tight">
+                        <h1 className="text-[19px] font-bold tracking-wide text-black uppercase">PAY SLIP</h1>
+                        <p className="text-[14px] font-normal text-black mt-0.5">PT Satria Wira Sriwijaya</p>
+                        <p className="text-[13px] font-bold text-black mt-0.5">{formatMonthTitle(selectedPayslip.period_month)}</p>
+                      </div>
+                    </div>
+
+                    <div className="px-4 py-3">
+                      <table className="text-[12px] leading-[1.35] mb-3">
+                        <tbody>
+                          <tr><td className="w-[165px] py-[1px]">Employee ID</td><td className="px-1.5">:</td><td>{selectedPayslip.initial_users?.nik || '-'}</td></tr>
+                          <tr><td className="py-[1px]">Employee Name</td><td className="px-1.5">:</td><td>{selectedPayslip.initial_users?.name || '-'}</td></tr>
+                          <tr><td className="py-[1px]">Position</td><td className="px-1.5">:</td><td>{savedMeta.position || selectedPayslip.initial_users?.position || '-'}</td></tr>
+                          <tr><td className="py-[1px]">PTKP Status</td><td className="px-1.5">:</td><td>{savedMeta.ptkp_status || '-'}</td></tr>
+                          <tr><td className="py-[1px]">Join Date</td><td className="px-1.5">:</td><td>{savedMeta.join_date || '-'}</td></tr>
+                        </tbody>
+                      </table>
+
+                      <table className="w-full border-collapse border-[2px] border-black text-[12px]">
+                        <thead>
+                          <tr className="bg-[#b8cce4] border-b-[2px] border-black">
+                            <th className="border-r-[1.5px] border-black py-1 px-2 text-center font-bold w-[32%]">Earning</th>
+                            <th className="border-r-[2px] border-black py-1 px-2 text-center font-bold w-[18%]">Amount</th>
+                            <th className="border-r-[1.5px] border-black py-1 px-2 text-center font-bold w-[32%]">Deductions</th>
+                            <th className="py-1 px-2 text-center font-bold w-[18%]">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Array.from({ length: maxRows }).map((_, idx) => {
+                            const ear = earnings[idx];
+                            const ded = deductions[idx];
+                            return (
+                              <tr key={idx} className="leading-[1.35]">
+                                <td className="border-r-[1.5px] border-black px-2 py-[1.5px]">{ear ? ear.name : ''}</td>
+                                <td className="border-r-[2px] border-black px-2 py-[1.5px] text-right tabular-nums">{ear ? formatNum(ear.amount) : ''}</td>
+                                <td className="border-r-[1.5px] border-black px-2 py-[1.5px]">{ded ? ded.name : ''}</td>
+                                <td className="px-2 py-[1.5px] text-right tabular-nums">{ded ? formatNum(ded.amount) : ''}</td>
+                              </tr>
+                            );
+                          })}
+                          <tr>
+                            <td className="border-r-[1.5px] border-black h-4"></td>
+                            <td className="border-r-[2px] border-black h-4"></td>
+                            <td className="border-r-[1.5px] border-black h-4"></td>
+                            <td className="h-4"></td>
+                          </tr>
+                          <tr className="border-t-[2px] border-black font-bold">
+                            <td className="border-r-[1.5px] border-black px-2 py-1">Total Earning</td>
+                            <td className="border-r-[2px] border-black px-2 py-1 text-right tabular-nums">{totalEarning.toLocaleString('id-ID')}</td>
+                            <td className="border-r-[1.5px] border-black px-2 py-1">Total Deductions</td>
+                            <td className="px-2 py-1 text-right tabular-nums">{totalDeduction.toLocaleString('id-ID')}</td>
+                          </tr>
+                          <tr>
+                            <td colSpan="4" className="p-0 h-[3px] bg-white border-t-[1.5px] border-b-[1.5px] border-black"></td>
+                          </tr>
+                          <tr className="font-bold">
+                            <td className="border-r-[1.5px] border-black px-2 py-1"></td>
+                            <td className="border-r-[2px] border-black px-2 py-1"></td>
+                            <td className="border-r-[1.5px] border-black px-2 py-1">Take Home Pay</td>
+                            <td className="px-2 py-1 text-right tabular-nums">{actualNet.toLocaleString('id-ID')}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+
+                      <div className="flex justify-between items-start gap-6 mt-5">
+                        <div className="w-[50%]">
+                          <p className="text-[12px] font-bold underline mb-1">Benefit*</p>
+                          <table className="w-full text-[11px] leading-[1.4] border-collapse">
+                            <tbody>
+                              {benefits.map((b, idx) => (
+                                <tr key={idx}>
+                                  <td className="py-[1px] pr-2">{b.name}</td>
+                                  <td className="py-[1px] text-right tabular-nums">{formatNum(b.amount)}</td>
+                                </tr>
+                              ))}
+                              <tr className="border-t border-black font-bold">
+                                <td className="pt-1 pr-2">Total Benefit</td>
+                                <td className="pt-1 text-right tabular-nums">{formatNum(totalBenefit)}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="w-[42%] text-right text-[11px] leading-[1.45]">
+                          <p className="font-bold italic underline text-[12px] mb-1">The amount transferred to,</p>
+                          <p className="italic">{savedMeta.bank_name || '-'}</p>
+                          <p className="italic tabular-nums">{savedMeta.bank_account || '-'}</p>
+                          <p className="italic">{savedMeta.bank_holder || selectedPayslip.initial_users?.name || '-'}</p>
+                        </div>
+                      </div>
+
+                      <div className="mt-5 pb-1 text-[9.5px] italic text-red-600 leading-[1.45]">
+                        <p>*These are the benefits you'll get from the company, but not included in your Take Home Pay (THP)</p>
+                        <p>This Pay Slip is computer generated printout and no signature required</p>
+                        <p>Please note that the contents of this statement should be treated with absolute confidential</p>
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-center">
-                     <h1 className="text-3xl font-black uppercase tracking-widest">PAY SLIP</h1>
-                     <h2 className="text-xl font-medium mt-1 text-slate-800">PT Satria Wira Sriwijaya</h2>
-                     <h3 className="text-lg font-bold mt-1 text-slate-900">{selectedPayslip.period_month}</h3>
-                  </div>
-               </div>
-
-               <div className="mb-6 px-2">
-                  <table className="text-sm font-medium">
-                     <tbody>
-                        <tr><td className="w-40 py-1 text-slate-700">Employee ID</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.nik || '-'}</td></tr>
-                        <tr><td className="py-1 text-slate-700">Employee Name</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.name || '-'}</td></tr>
-                        <tr><td className="py-1 text-slate-700">Position</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.position || '-'}</td></tr>
-                        <tr><td className="py-1 text-slate-700">Area / Site</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.division || 'Pusat (HO)'}</td></tr>
-                     </tbody>
-                  </table>
-               </div>
-
-               <table className="w-full border-collapse border-[3px] border-black text-sm mb-8">
-                  <thead>
-                     <tr className="bg-blue-100 border-b-[3px] border-black">
-                        <th className="border-r border-black p-2 text-center w-1/4 font-black">Earning</th>
-                        <th className="border-r-[3px] border-black p-2 text-center w-1/4 font-black">Amount</th>
-                        <th className="border-r border-black p-2 text-center w-1/4 font-black">Deductions</th>
-                        <th className="p-2 text-center w-1/4 font-black">Amount</th>
-                     </tr>
-                  </thead>
-                  <tbody>
-                     {(() => {
-                        // 1. Kumpulkan semua pemasukan dasar
-                        const earnings = [
-                           { name: 'Gaji Pokok (Basic Salary)', amount: Number(selectedPayslip.base_salary) || 0 }, 
-                           ...(selectedPayslip.custom_details || []).filter(c => c.type === 'earning').map(c => ({ name: c.name, amount: Number(c.amount) }))
-                        ];
-                        
-                        // 2. Kumpulkan semua potongan dasar
-                        const deductions = (selectedPayslip.custom_details || []).filter(c => c.type === 'deduction').map(c => ({ name: c.name, amount: Number(c.amount) }));
-                        
-                        // 3. Kalkulasi selisih untuk mendeteksi Prorata (Ketidakhadiran)
-                        let tempTotalEarning = earnings.reduce((sum, e) => sum + e.amount, 0);
-                        let tempTotalDeduction = deductions.reduce((sum, d) => sum + d.amount, 0);
-                        const expectedNet = tempTotalEarning - tempTotalDeduction;
-                        const actualNet = Number(selectedPayslip.net_salary);
-
-                        // JIKA Gaji Bersih lebih kecil dari perhitungan kotor (Ada pemotongan hari kerja / Prorata oleh HRD)
-                        if (expectedNet > actualNet) {
-                            const selisihProrata = expectedNet - actualNet;
-                            deductions.unshift({ 
-                                name: 'Potongan Kehadiran (Prorata / Absen)', 
-                                amount: selisihProrata 
-                            });
-                        } 
-                        // JIKA Gaji Bersih LEBIH BESAR (Misal sistem menggunakan mode Pekerja Harian / Tambahan lain)
-                        else if (actualNet > expectedNet) {
-                            const selisihTambahan = actualNet - expectedNet;
-                            earnings.push({ 
-                                name: 'Penyesuaian Upah Harian / Kehadiran', 
-                                amount: selisihTambahan 
-                            });
-                        }
-
-                        // 4. Totalkan Ulang Setelah Penyesuaian
-                        const totalEarning = earnings.reduce((sum, e) => sum + e.amount, 0);
-                        const totalDeduction = deductions.reduce((sum, d) => sum + d.amount, 0);
-                        
-                        const maxRows = Math.max(earnings.length, deductions.length) || 1; 
-                        const rows = [];
-                        
-                        // Render baris berselang-seling
-                        for (let i = 0; i < maxRows; i++) {
-                           rows.push(
-                              <tr key={i} className="border-b border-black align-top">
-                                 <td className="border-r border-black p-2">{earnings[i] ? earnings[i].name : ''}</td>
-                                 <td className="border-r-[3px] border-black p-2 text-right">
-                                    {earnings[i] ? <span className="flex justify-between"><span>Rp</span><span>{earnings[i].amount.toLocaleString('id-ID')}</span></span> : ''}
-                                 </td>
-                                 <td className="border-r border-black p-2">{deductions[i] ? deductions[i].name : ''}</td>
-                                 <td className="p-2 text-right text-red-600">
-                                    {deductions[i] ? <span className="flex justify-between"><span>Rp</span><span>{deductions[i].amount.toLocaleString('id-ID')}</span></span> : ''}
-                                 </td>
-                              </tr>
-                           );
-                        }
-                        
-                        // Render Baris Total
-                        return (
-                           <>
-                              {rows}
-                              <tr className="border-t-[3px] border-black font-black bg-slate-100">
-                                 <td className="border-r border-black p-2 uppercase text-xs">Total Pendapatan</td>
-                                 <td className="border-r-[3px] border-black p-2 text-right"><span className="flex justify-between"><span>Rp</span><span>{totalEarning.toLocaleString('id-ID')}</span></span></td>
-                                 <td className="border-r border-black p-2 uppercase text-xs">Total Potongan</td>
-                                 <td className="p-2 text-right text-red-700"><span className="flex justify-between"><span>Rp</span><span>{totalDeduction.toLocaleString('id-ID')}</span></span></td>
-                              </tr>
-                              
-                              {/* BARIS TAKE HOME PAY */}
-                              <tr className="font-black bg-white border-t-[3px] border-black">
-                                 <td colSpan="2" className="border-r-[3px] border-black p-2 bg-white"></td>
-                                 <td className="border-r border-black p-3 text-sm uppercase tracking-widest text-blue-800 bg-blue-50">Take Home Pay</td>
-                                 <td className="p-3 text-right text-lg text-blue-800 bg-blue-50">
-                                    <span className="flex justify-between"><span>Rp</span><span>{actualNet.toLocaleString('id-ID')}</span></span>
-                                 </td>
-                              </tr>
-
-                              {/* JIKA GAJI DICICIL / SPLIT PAY DARI FINANCE */}
-                              {selectedPayslip.status === 'PARTIALLY_PAID' && (
-                                 <tr className="font-black bg-white border-t border-black">
-                                    <td colSpan="2" className="border-r-[3px] border-black p-2 bg-white"></td>
-                                    <td className="border-r border-black p-3 text-xs uppercase tracking-widest text-amber-600 bg-amber-50">Telah Dibayarkan</td>
-                                    <td className="p-3 text-right text-sm text-amber-600 bg-amber-50">
-                                       <span className="flex justify-between"><span>Rp</span><span>{Number(selectedPayslip.paid_amount || 0).toLocaleString('id-ID')}</span></span>
-                                    </td>
-                                 </tr>
-                              )}
-                           </>
-                        );
-                     })()}
-                  </tbody>
-               </table>
-
-               <div className="mt-12 text-xs font-bold text-red-600 italic px-2">
-                  <p>*This Pay Slip is computer generated printout and no signature required.</p>
-                  <p>Please note that the contents of this statement should be treated with absolute confidential.</p>
-               </div>
-            </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
