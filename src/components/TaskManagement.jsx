@@ -1641,6 +1641,327 @@ export default function TaskManagement() {
     setExtendForm({ date: '', reason: '' });
   }, [selectedTask?.id]);
 
+  // --- FITUR SMART AUTO-NUMBERING, BULLET & FORMAT TEKS KETERANGAN TUGAS ---
+  const handleSmartDescKeyDown = (e, currentValue, setValue) => {
+    const el = e.target;
+    const value = String(currentValue || '');
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+
+    const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+    const nextNewline = value.indexOf('\n', end);
+    const lineEnd = nextNewline === -1 ? value.length : nextNewline;
+    const lineBeforeCursor = value.slice(lineStart, start);
+    const fullCurrentLine = value.slice(lineStart, lineEnd);
+
+    // 1. Ketik "-" atau "*" di awal baris lalu Spasi -> otomatis jadi bullet "• "
+    if (e.key === ' ' && start === end) {
+      const bulletTrigger = lineBeforeCursor.match(/^(\s*)[-*]$/);
+      if (bulletTrigger) {
+        e.preventDefault();
+        const indent = bulletTrigger[1];
+        const nextVal = value.slice(0, lineStart) + `${indent}• ` + value.slice(end);
+        const nextCursor = lineStart + indent.length + 2;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+    }
+
+    // 2. Tombol Tab / Shift+Tab untuk indentasi sub-poin tanpa pindah fokus
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const matchSpaces = fullCurrentLine.match(/^ {1,3}/);
+        if (matchSpaces) {
+          const removeLen = matchSpaces[0].length;
+          const nextVal = value.slice(0, lineStart) + fullCurrentLine.slice(removeLen) + value.slice(lineEnd);
+          const nextCursor = Math.max(lineStart, start - removeLen);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+          });
+        }
+      } else {
+        const nextVal = value.slice(0, lineStart) + '   ' + value.slice(lineStart);
+        const nextCursor = start + 3;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+      }
+      return;
+    }
+
+    // 3. Tombol Enter: Auto-lanjutkan Numbering (1. -> 2.), Huruf (a. -> b.), atau Bullet (• -> •)
+    if (e.key === 'Enter' && !e.shiftKey) {
+      // A. Cek format angka: "1. "
+      const numMatch = lineBeforeCursor.match(/^(\s*)(\d+)\.\s(.*)$/);
+      if (numMatch) {
+        e.preventDefault();
+        const indent = numMatch[1];
+        const num = Number(numMatch[2]);
+        const isEmptyItem = fullCurrentLine.trim() === `${num}.`;
+
+        if (isEmptyItem) {
+          // Kosongkan baris list jika user menekan Enter tanpa isi teks
+          const nextVal = value.slice(0, lineStart) + value.slice(lineEnd);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = lineStart; el.selectionEnd = lineStart; }
+          });
+          return;
+        }
+
+        const before = value.slice(0, start);
+        const after = value.slice(end);
+        const firstNl = after.indexOf('\n');
+        const restOfLine = firstNl === -1 ? after : after.slice(0, firstNl);
+        let belowText = firstNl === -1 ? '' : after.slice(firstNl + 1);
+
+        // Auto-renumber nomor urut di bawahnya jika menyisipkan di tengah list
+        if (belowText) {
+          const belowLines = belowText.split('\n');
+          let expected = num + 1;
+          for (let i = 0; i < belowLines.length; i++) {
+            const m = belowLines[i].match(/^(\s*)(\d+)\.(\s.*)$/);
+            if (m && m[1] === indent && Number(m[2]) === expected) {
+              belowLines[i] = `${m[1]}${expected + 1}.${m[3]}`;
+              expected++;
+            } else {
+              break;
+            }
+          }
+          belowText = '\n' + belowLines.join('\n');
+        }
+
+        const insertion = `\n${indent}${num + 1}. `;
+        const nextVal = before + insertion + restOfLine.replace(/^\s+/, '') + belowText;
+        const nextCursor = before.length + insertion.length;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+
+      // B. Cek format huruf: "a. " atau "A. "
+      const letterMatch = lineBeforeCursor.match(/^(\s*)([a-yA-Y])\.\s(.*)$/);
+      if (letterMatch) {
+        e.preventDefault();
+        const indent = letterMatch[1];
+        const letter = letterMatch[2];
+        const isEmptyItem = fullCurrentLine.trim() === `${letter}.`;
+
+        if (isEmptyItem) {
+          const nextVal = value.slice(0, lineStart) + value.slice(lineEnd);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = lineStart; el.selectionEnd = lineStart; }
+          });
+          return;
+        }
+
+        const nextChar = String.fromCharCode(letter.charCodeAt(0) + 1);
+        const insertion = `\n${indent}${nextChar}. `;
+        const nextVal = value.slice(0, start) + insertion + value.slice(end).replace(/^ +/, '');
+        const nextCursor = start + insertion.length;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+
+      // C. Cek format bullet: "• ", "- ", atau "* "
+      const bulletMatch = lineBeforeCursor.match(/^(\s*)(•|-|\*)\s(.*)$/);
+      if (bulletMatch) {
+        e.preventDefault();
+        const indent = bulletMatch[1];
+        const sym = bulletMatch[2];
+        const isEmptyItem = fullCurrentLine.trim() === sym;
+
+        if (isEmptyItem) {
+          const nextVal = value.slice(0, lineStart) + value.slice(lineEnd);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = lineStart; el.selectionEnd = lineStart; }
+          });
+          return;
+        }
+
+        const insertion = `\n${indent}• `;
+        const nextVal = value.slice(0, start) + insertion + value.slice(end).replace(/^ +/, '');
+        const nextCursor = start + insertion.length;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+    }
+  };
+
+  // Helper Tombol Cepat Mini Toolbar (Numbering, Bullet, Tebal)
+  const applyDescFormatTool = (toolType, currentValue, setValue, textareaId) => {
+    const el = document.getElementById(textareaId);
+    const value = String(currentValue || '');
+    const start = el ? el.selectionStart : value.length;
+    const end = el ? el.selectionEnd : value.length;
+
+    let nextVal = value;
+    let nextCursor = end;
+
+    if (toolType === 'bold') {
+      const selected = value.slice(start, end) || 'teks tebal';
+      nextVal = value.slice(0, start) + `**${selected}**` + value.slice(end);
+      nextCursor = start + selected.length + 4;
+    } else {
+      const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+      const nextNl = value.indexOf('\n', end);
+      const lineEnd = nextNl === -1 ? value.length : nextNl;
+      const selectedBlock = value.slice(lineStart, lineEnd);
+      const lines = selectedBlock.split('\n');
+
+      // Cek apakah baris sebelumnya sudah bernomor agar melanjutkan angka berikutnya
+      let startNum = 1;
+      if (toolType === 'number' && lineStart > 0) {
+        const prevLineEnd = lineStart - 1;
+        const prevLineStart = value.lastIndexOf('\n', prevLineEnd - 1) + 1;
+        const prevLine = value.slice(prevLineStart, prevLineEnd);
+        const prevMatch = prevLine.match(/^\s*(\d+)\.\s/);
+        if (prevMatch) startNum = Number(prevMatch[1]) + 1;
+      }
+
+      const formattedLines = lines.map((line, idx) => {
+        const cleaned = line.replace(/^\s*(?:\d+\.|[a-zA-Z]\.|•|-|\*)\s+/, '');
+        return toolType === 'number' ? `${startNum + idx}. ${cleaned}` : `• ${cleaned}`;
+      });
+
+      const replacement = formattedLines.join('\n');
+      nextVal = value.slice(0, lineStart) + replacement + value.slice(lineEnd);
+      nextCursor = lineStart + replacement.length;
+    }
+
+    setValue(nextVal);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(textareaId);
+      if (target) {
+        target.focus();
+        target.selectionStart = nextCursor;
+        target.selectionEnd = nextCursor;
+      }
+    });
+  };
+
+  // Komponen Mini Toolbar di Atas Textarea
+  const renderDescToolbar = (currentValue, setValue, textareaId) => (
+    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 px-2 py-1.5 bg-slate-100 border border-slate-200 rounded-xl">
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => applyDescFormatTool('number', currentValue, setValue, textareaId)}
+          className="px-2 py-1 bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 rounded-lg text-[10px] font-black transition-colors"
+          title="Format Numbering Otomatis (atau ketik 1. lalu Spasi)"
+        >
+          1. Numbering
+        </button>
+        <button
+          type="button"
+          onClick={() => applyDescFormatTool('bullet', currentValue, setValue, textareaId)}
+          className="px-2 py-1 bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 rounded-lg text-[10px] font-black transition-colors"
+          title="Format Bullet (atau ketik - lalu Spasi)"
+        >
+          • Bullet
+        </button>
+        <button
+          type="button"
+          onClick={() => applyDescFormatTool('bold', currentValue, setValue, textareaId)}
+          className="px-2 py-1 bg-white hover:bg-blue-50 text-slate-800 hover:text-blue-700 border border-slate-200 rounded-lg text-[10px] font-black transition-colors"
+          title="Tebalkan Teks (**teks**)"
+        >
+          B
+        </button>
+      </div>
+      <span className="text-[9px] font-bold text-slate-400 hidden sm:inline">
+        Tips: Ketik <b>1.</b> + Spasi lalu Enter untuk numbering otomatis
+      </span>
+    </div>
+  );
+
+  // Renderer Tampilan Keterangan Tugas & PDF (Rapi dengan Hanging Indent + Support Bold)
+  const renderFormattedDescription = (rawText, emptyFallback = 'Tidak ada deskripsi tambahan.', isPdf = false) => {
+    if (!rawText || !String(rawText).trim()) {
+      return <span className="text-slate-400 italic">{emptyFallback}</span>;
+    }
+
+    const renderInlineBold = (str) => {
+      const parts = String(str).split(/(\*\*[^*]+\*\*)/g);
+      return parts.map((part, i) =>
+        part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+          <strong key={i} className="font-black text-slate-900">{part.slice(2, -2)}</strong>
+        ) : (
+          <React.Fragment key={i}>{part}</React.Fragment>
+        )
+      );
+    };
+
+    const lines = String(rawText).split('\n');
+    return (
+      <div className={isPdf ? 'space-y-0.5 leading-relaxed' : 'space-y-1 leading-relaxed'}>
+        {lines.map((line, idx) => {
+          if (!line.trim()) {
+            return <div key={idx} className={isPdf ? 'h-1.5' : 'h-2'} />;
+          }
+
+          // Numbered list: 1. ...
+          const numMatch = line.match(/^(\s*)(\d+\.)\s+(.*)$/);
+          if (numMatch) {
+            const indentPx = Math.min(Math.floor(numMatch[1].length / 2), 4) * 14;
+            return (
+              <div key={idx} className="flex items-start gap-1.5" style={{ paddingLeft: `${indentPx}px` }}>
+                <span className="font-black text-slate-900 shrink-0 min-w-[18px]">{numMatch[2]}</span>
+                <span className="flex-1 break-words">{renderInlineBold(numMatch[3])}</span>
+              </div>
+            );
+          }
+
+          // Lettered list: a. ...
+          const letterMatch = line.match(/^(\s*)([a-zA-Z]\.)\s+(.*)$/);
+          if (letterMatch) {
+            const indentPx = Math.min(Math.floor(letterMatch[1].length / 2), 4) * 14;
+            return (
+              <div key={idx} className="flex items-start gap-1.5" style={{ paddingLeft: `${indentPx}px` }}>
+                <span className="font-bold text-slate-800 shrink-0 min-w-[16px]">{letterMatch[2]}</span>
+                <span className="flex-1 break-words">{renderInlineBold(letterMatch[3])}</span>
+              </div>
+            );
+          }
+
+          // Bulleted list: • / - / *
+          const bulletMatch = line.match(/^(\s*)(?:•|-|\*)\s+(.*)$/);
+          if (bulletMatch) {
+            const indentPx = Math.min(Math.floor(bulletMatch[1].length / 2), 4) * 14;
+            return (
+              <div key={idx} className="flex items-start gap-1.5" style={{ paddingLeft: `${indentPx}px` }}>
+                <span className="font-black text-slate-800 shrink-0 min-w-[12px]">•</span>
+                <span className="flex-1 break-words">{renderInlineBold(bulletMatch[2])}</span>
+              </div>
+            );
+          }
+
+          return (
+            <p key={idx} className="break-words">
+              {renderInlineBold(line)}
+            </p>
+          );
+        })}
+      </div>
+    );
+  };
+
   // FUNGSI UPDATE KETERANGAN TUGAS
   const handleSaveDescription = async () => {
     if (!selectedTask || !editDescText.trim()) return;
@@ -5176,14 +5497,23 @@ export default function TaskManagement() {
                                   
                                   {isEditingDesc ? (
                                     <div className="animate-in fade-in zoom-in-95 duration-200">
-                                       <textarea rows="4" className="w-full border-2 border-blue-200 rounded-xl p-3 focus:outline-none focus:border-blue-500 text-sm mb-3 bg-slate-50 focus:bg-white transition-colors" value={editDescText} onChange={e => setEditDescText(e.target.value)} />
+                                       {renderDescToolbar(editDescText, setEditDescText, 'edit-task-desc-textarea')}
+                                       <textarea
+                                         id="edit-task-desc-textarea"
+                                         rows="5"
+                                         placeholder="Ketik 1. + Spasi lalu Enter untuk numbering otomatis..."
+                                         className="w-full border-2 border-blue-200 rounded-xl p-3 focus:outline-none focus:border-blue-500 text-sm mb-3 bg-slate-50 focus:bg-white transition-colors"
+                                         value={editDescText}
+                                         onChange={e => setEditDescText(e.target.value)}
+                                         onKeyDown={e => handleSmartDescKeyDown(e, editDescText, setEditDescText)}
+                                       />
                                        <div className="flex gap-2 justify-end">
-                                         <button onClick={() => setIsEditingDesc(false)} className="text-[10px] font-bold text-slate-500 px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors">Batal</button>
-                                         <button onClick={handleSaveDescription} className="text-[10px] font-black text-white px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors">Simpan Perubahan</button>
+                                         <button type="button" onClick={() => setIsEditingDesc(false)} className="text-[10px] font-bold text-slate-500 px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors">Batal</button>
+                                         <button type="button" onClick={handleSaveDescription} className="text-[10px] font-black text-white px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors">Simpan Perubahan</button>
                                        </div>
                                     </div>
                                   ) : (
-                                    <div className="whitespace-pre-wrap">{selectedTask.description || 'Tidak ada deskripsi tambahan.'}</div>
+                                    <div>{renderFormattedDescription(selectedTask.description, 'Tidak ada deskripsi tambahan.', false)}</div>
                                   )}
                                 </div>
                               </div>
@@ -5489,7 +5819,17 @@ export default function TaskManagement() {
                           )}
                           <div>
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Detail Pekerjaan</label>
-                            <textarea required rows="3" className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-blue-500 text-xs md:text-sm outline-none resize-none font-medium min-h-[100px]" value={newTask.description} onChange={e => setNewTask({...newTask, description: e.target.value})}></textarea>
+                            {renderDescToolbar(newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })), 'new-task-desc-regular')}
+                            <textarea
+                              id="new-task-desc-regular"
+                              required
+                              rows="4"
+                              placeholder="Ketik 1. + Spasi lalu Enter untuk numbering otomatis..."
+                              className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-blue-500 text-xs md:text-sm outline-none resize-y font-medium min-h-[110px]"
+                              value={newTask.description}
+                              onChange={e => setNewTask({ ...newTask, description: e.target.value })}
+                              onKeyDown={e => handleSmartDescKeyDown(e, newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })))}
+                            ></textarea>
                           </div>
                         </>
                       )}
@@ -5514,7 +5854,17 @@ export default function TaskManagement() {
                           </div>
                           <div>
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Detail Masalah</label>
-                            <textarea required rows="4" placeholder="Jelaskan secara detail masalah yang Anda alami..." className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-purple-500 text-xs md:text-sm outline-none resize-none font-medium" value={newTask.description} onChange={e => setNewTask({...newTask, description: e.target.value})}></textarea>
+                            {renderDescToolbar(newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })), 'new-task-desc-ticketing')}
+                            <textarea
+                              id="new-task-desc-ticketing"
+                              required
+                              rows="4"
+                              placeholder="Jelaskan detail masalah (ketik 1. + Spasi untuk numbering otomatis)..."
+                              className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-purple-500 text-xs md:text-sm outline-none resize-y font-medium"
+                              value={newTask.description}
+                              onChange={e => setNewTask({ ...newTask, description: e.target.value })}
+                              onKeyDown={e => handleSmartDescKeyDown(e, newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })))}
+                            ></textarea>
                           </div>
                         </>
                       )}
@@ -5528,7 +5878,16 @@ export default function TaskManagement() {
                           </div>
                           <div>
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Keterangan Tambahan (Opsional)</label>
-                            <textarea rows="3" placeholder="Contoh: Lantai lobi sudah dipel dan kaca dibersihkan..." className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-emerald-500 text-xs md:text-sm outline-none resize-none font-medium" value={newTask.description} onChange={e => setNewTask({...newTask, description: e.target.value})}></textarea>
+                            {renderDescToolbar(newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })), 'new-task-desc-cleaning')}
+                            <textarea
+                              id="new-task-desc-cleaning"
+                              rows="3"
+                              placeholder="Contoh: 1. Lantai lobi sudah dipel (tekan Enter otomatis jadi 2.)"
+                              className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-emerald-500 text-xs md:text-sm outline-none resize-y font-medium"
+                              value={newTask.description}
+                              onChange={e => setNewTask({ ...newTask, description: e.target.value })}
+                              onKeyDown={e => handleSmartDescKeyDown(e, newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })))}
+                            ></textarea>
                           </div>
                         </>
                       )}
@@ -6196,10 +6555,12 @@ export default function TaskManagement() {
                   <h3 className="text-[10px] font-black text-slate-800 uppercase tracking-wider mb-2">
                     II. Rincian & Catatan Pekerjaan
                   </h3>
-                  <div className="w-full border border-slate-400 bg-slate-50/60 p-3.5 min-h-[80px]">
-                    <p className="text-[10px] font-semibold text-slate-800 whitespace-pre-wrap leading-relaxed break-words">
-                      {selectedTask.description || 'Tidak ada catatan atau deskripsi tambahan pada pekerjaan ini.'}
-                    </p>
+                  <div className="w-full border border-slate-400 bg-slate-50/60 p-3.5 min-h-[80px] text-[10px] font-semibold text-slate-800">
+                    {renderFormattedDescription(
+                      selectedTask.description,
+                      'Tidak ada catatan atau deskripsi tambahan pada pekerjaan ini.',
+                      true
+                    )}
                   </div>
                 </div>
 
