@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
 import * as XLSX from 'xlsx';
+import html2pdf from 'html2pdf.js';
+import JSZip from 'jszip';
+import { saveAs } from 'file-saver';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabase';
-import { Search, Download, RefreshCw, QrCode, ArrowLeft, LogOut, X, User, MapPin, Briefcase, FileText, CheckCircle2, Archive, RotateCcw, Save, UserPlus, Edit, DownloadCloud, Trash2, Building2, Map, CheckSquare, Layers, Menu, ChevronDown, ChevronRight, Settings, PlusCircle, Upload, Info, Printer, Trophy, AlertCircle } from 'lucide-react';
+import { Search, Download, RefreshCw, QrCode, ArrowLeft, LogOut, X, User, MapPin, Briefcase, FileText, CheckCircle2, Archive, RotateCcw, Save, UserPlus, Edit, DownloadCloud, Trash2, Building2, Map, CheckSquare, Layers, Menu, ChevronDown, ChevronRight, Settings, PlusCircle, Upload, Info, Printer, Trophy, AlertCircle, KeyRound, Link2, Copy, Eye, EyeOff, Send } from 'lucide-react';
 
 const AdminDashboard = ({ setAuth }) => {
   const navigate = useNavigate();
@@ -19,10 +22,39 @@ const AdminDashboard = ({ setAuth }) => {
   const [loading, setLoading] = useState(true);
   const [showQR, setShowQR] = useState(false);
 
-  // --- STATE PAYROLL HRD ---
-  const [payrollStep, setPayrollStep] = useState(0);
-  const [selectedPayrollSite, setSelectedPayrollSite] = useState('');
-  const [payrollPeriod, setPayrollPeriod] = useState(new Date().toISOString().slice(0, 7));
+  // --- STATE SISTEM PAYSLIP HRD ---
+  const [selectedPayslipSite, setSelectedPayslipSite] = useState('');
+  const [payslipPeriod, setPayslipPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [payslipPreviewData, setPayslipPreviewData] = useState([]);
+  const [payslipPreviewFileName, setPayslipPreviewFileName] = useState('');
+  const [isSavingPayslip, setIsSavingPayslip] = useState(false); // Kunci tombol agar tidak double-submit saat klik cepat
+  const [showPayslipSuccessModal, setShowPayslipSuccessModal] = useState(false);
+  const [payslipSaveSummary, setPayslipSaveSummary] = useState({ inserted: 0, updated: 0, skipped: 0 });
+  const [payslipHistorySearch, setPayslipHistorySearch] = useState('');
+  const [payslipHistoryPeriod, setPayslipHistoryPeriod] = useState('');
+  const [payslipHistorySite, setPayslipHistorySite] = useState('');
+  const [payrollHistory, setPayrollHistory] = useState([]);
+  const [expandedPayslipSites, setExpandedPayslipSites] = useState({});
+  const [selectedPayslipIds, setSelectedPayslipIds] = useState([]);
+  const [selectedPayslipView, setSelectedPayslipView] = useState(null);
+  const [bulkPrintingSlip, setBulkPrintingSlip] = useState(null);
+  const [bulkPdfProgress, setBulkPdfProgress] = useState({ active: false, current: 0, total: 0, currentName: '' });
+
+  // State untuk Edit Inline baris belum terdaftar di Pratinjau & Pengaturan Password Payslip
+  const [editingPreviewIdx, setEditingPreviewIdx] = useState(null);
+  const [editPreviewForm, setEditPreviewForm] = useState({ nik: '', name: '' });
+  const [editingPasswordSlipId, setEditingPasswordSlipId] = useState(null);
+  const [editPasswordInput, setEditPasswordInput] = useState('');
+  const [visiblePasswords, setVisiblePasswords] = useState({});
+
+  // State Modal Edit / Tambah / Hapus Komponen Gaji Saat Review Sebelum Terbit
+  const [editingCompRowIdx, setEditingCompRowIdx] = useState(null);
+  const [editCompForm, setEditCompForm] = useState({
+    base_salary: 0,
+    items: [],
+    meta: { position: '-', ptkp_status: '-', join_date: '-', bank_name: '', bank_account: '', bank_holder: '' }
+  });
+  const [newCompDraft, setNewCompDraft] = useState({ name: '', type: 'earning', amount: '' });
 
   // STATE REKAP ABSENSI (DATABASE)
   const [attendanceData, setAttendanceData] = useState([]);
@@ -42,24 +74,7 @@ const AdminDashboard = ({ setAuth }) => {
   const [isKpiConfigExpanded, setIsKpiConfigExpanded] = useState(false);
   const [isConfigExpanded, setIsConfigExpanded] = useState(false);
 
-  // STATE BARU: Parameter Absen HRD
-  const [totalHariKerjaSebulan, setTotalHariKerjaSebulan] = useState(22); // Pembagi Gaji Prorata
-  const [jamMasukKerja, setJamMasukKerja] = useState('08:00');
-  const [jamKeluarKerja, setJamKeluarKerja] = useState('17:00');
-  const [nominalPotonganTelat, setNominalPotonganTelat] = useState(0);
-
-  const [parsedAttendance, setParsedAttendance] = useState([]);
-  const [isEditingPayroll, setIsEditingPayroll] = useState(false);
-  const [showPayrollSuccessModal, setShowPayrollSuccessModal] = useState(false);
-  const [payrollHistory, setPayrollHistory] = useState([]);
-  const [showPayrollInfoModal, setShowPayrollInfoModal] = useState(false);
   
-  // State untuk penyesuaian gaji (Step 2 - Tunjangan & Potongan)
-  const [showAddComponent, setShowAddComponent] = useState(false);
-  const [payrollColumns, setPayrollColumns] = useState([]); // [{id: 'col_1', name: 'Lembur', type: 'addition'}]
-  const [newColName, setNewColName] = useState('');
-  const [newColType, setNewColType] = useState('addition');
-  const [newComponent, setNewComponent] = useState({ name: '', type: 'addition', amount: 0, appliedToAll: true, selectedNiks: [] });
   
   // STATE NAVIGASI SIDEBAR & VIEW
   const [isSidebarOpen, setIsSidebarOpen] = useState(false); 
@@ -152,6 +167,7 @@ const AdminDashboard = ({ setAuth }) => {
   }, []);
 
   useEffect(() => { setSelectedIds([]); }, [currentView, searchTerm, filterJasa]);
+  useEffect(() => { setSelectedPayslipIds([]); }, [currentView, payslipHistoryPeriod, payslipHistorySite, payslipHistorySearch]);
   
   const EXPORT_OPTIONS = [
     { 
@@ -1121,176 +1137,565 @@ const AdminDashboard = ({ setAuth }) => {
     } catch (err) { alert("Gagal menyimpan KPI: " + err.message); }
   };
 
-  // --- FUNGSI PAYROLL HRD OTOMATIS (TARIK DARI REKAP ABSENSI & FLEKSIBEL KOMPONEN GAJI) ---
+  // --- FUNGSI SISTEM PAYSLIP (TEMPLATE DINAMIS PER SITE/PERIODE & UPLOAD ANTI-DUPLIKAT) ---
 
-  // 1. Download Template Fleksibel Gaji Pokok & Tunjangan
-  const downloadSalaryTemplate = () => {
-    const templateData = [
-      {
-        "NIK Karyawan": "CONTOH-001 (Baris contoh ini diabaikan sistem)",
-        "Nama Lengkap": "Budi Santoso",
-        "Gaji Pokok": 4500000,
-        "Tunjangan Jabatan": 500000,
-        "Tunjangan Makan": 300000,
-        "Tunjangan Transport": 250000,
-        "(-) Potongan BPJS": 100000
-      },
-      {
-        "NIK Karyawan": "CONTOH-002 (Tambah kolom baru sesuka hati di kanan)",
-        "Nama Lengkap": "Siti Aminah",
-        "Gaji Pokok": 4000000,
-        "Tunjangan Jabatan": "",
-        "Tunjangan Makan": 300000,
-        "Tunjangan Transport": "",
-        "(-) Potongan BPJS": ""
+  // Helper: Normalisasi berbagai format periode Excel menjadi 'YYYY-MM'
+  const normalizePayslipPeriod = (rawVal, fallbackPeriod) => {
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+      return fallbackPeriod || '';
+    }
+
+    // 1. Jika Excel menyimpan sebagai Serial Number Date (contoh: 46357)
+    if (typeof rawVal === 'number' && rawVal > 20000) {
+      const dateObj = new Date(Math.round((rawVal - 25569) * 86400 * 1000));
+      if (!isNaN(dateObj.getTime())) {
+        const y = dateObj.getUTCFullYear();
+        const m = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
+        return `${y}-${m}`;
       }
-    ];
+    }
 
-    const worksheet = XLSX.utils.json_to_sheet(templateData);
-    worksheet['!cols'] = [
-      { wch: 28 }, // NIK Karyawan
-      { wch: 25 }, // Nama Lengkap
-      { wch: 18 }, // Gaji Pokok
-      { wch: 20 }, // Tunjangan Jabatan
-      { wch: 20 }, // Tunjangan Makan
-      { wch: 22 }, // Tunjangan Transport
-      { wch: 20 }  // (-) Potongan BPJS
-    ];
+    // 2. Jika berupa objek Date JS
+    if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+      const y = rawVal.getUTCFullYear();
+      const m = String(rawVal.getUTCMonth() + 1).padStart(2, '0');
+      return `${y}-${m}`;
+    }
 
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Template_Gaji_Tunjangan');
-    XLSX.writeFile(workbook, 'Template_Gaji_Pokok_Dan_Tunjangan.xlsx');
+    const str = String(rawVal).trim().replace(/^'+/, '');
+
+    // 3. Format YYYY-MM atau YYYY/MM atau YYYY-MM-DD
+    const matchYMD = str.match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/);
+    if (matchYMD) {
+      const mm = Number(matchYMD[2]);
+      if (mm >= 1 && mm <= 12) return `${matchYMD[1]}-${String(mm).padStart(2, '0')}`;
+    }
+
+    // 4. Format MM-YYYY atau MM/YYYY
+    const matchMY = str.match(/^(\d{1,2})[-/](\d{4})$/);
+    if (matchMY) {
+      const mm = Number(matchMY[1]);
+      if (mm >= 1 && mm <= 12) return `${matchMY[2]}-${String(mm).padStart(2, '0')}`;
+    }
+
+    // 5. Format Nama Bulan (Indonesia & Inggris), misal: "Desember 2026" atau "Dec-2026"
+    const monthMap = {
+      jan: '01', januari: '01', january: '01',
+      feb: '02', februari: '02', february: '02',
+      mar: '03', maret: '03', march: '03',
+      apr: '04', april: '04',
+      mei: '05', may: '05',
+      jun: '06', juni: '06', june: '06',
+      jul: '07', juli: '07', july: '07',
+      agu: '08', ags: '08', agustus: '08', aug: '08', august: '08',
+      sep: '09', sept: '09', september: '09',
+      okt: '10', oktober: '10', oct: '10', october: '10',
+      nov: '11', november: '11',
+      des: '12', desember: '12', dec: '12', december: '12'
+    };
+    const matchText = str.toLowerCase().match(/([a-z]+)[\s\-/]+(\d{2,4})/);
+    if (matchText && monthMap[matchText[1]]) {
+      const yearRaw = matchText[2];
+      const fullYear = yearRaw.length === 2 ? `20${yearRaw}` : yearRaw;
+      return `${fullYear}-${monthMap[matchText[1]]}`;
+    }
+
+    return null;
   };
 
-  // 2. Upload Khusus Data Gaji Pokok, Tunjangan & Komponen Gaji Fleksibel ke Data Karyawan
-  const handleUploadSalaryComponents = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    if (!window.confirm(`Upload dan perbarui data Gaji Pokok & Tunjangan karyawan dari file "${file.name}"?`)) {
-      e.target.value = null;
+  // Helper: Parsing nominal angka Rupiah yang aman dari titik ribuan/koma desimal
+  const parsePayslipNominal = (rawVal) => {
+    if (rawVal === undefined || rawVal === null) return 0;
+    if (typeof rawVal === 'number') return isNaN(rawVal) ? 0 : Math.round(rawVal);
+
+    let str = String(rawVal).trim();
+    if (!str || str === '-') return 0;
+
+    // Bersihkan simbol Rp dan spasi
+    str = str.replace(/rp/gi, '').replace(/\s+/g, '');
+
+    // Deteksi format desimal koma Indonesia (contoh: 4.500.000,50)
+    if (/,\d{1,2}$/.test(str)) {
+      str = str.replace(/\./g, '').replace(',', '.');
+    } else if (/\.\d{3}(\.|$)/.test(str)) {
+      // Pemisah ribuan titik (contoh: 4.500.000)
+      str = str.replace(/\./g, '');
+    } else {
+      // Pemisah ribuan koma (contoh: 4,500,000)
+      str = str.replace(/,/g, '');
+    }
+
+    const num = Number(str.replace(/[^0-9.-]/g, ''));
+    return isNaN(num) ? 0 : Math.round(num);
+  };
+
+  // Helper: Format tanggal menjadi "14 Februari 2025" (baca YYYY-MM-DD, DD/MM/YYYY, atau serial Excel)
+  const formatIndoDateText = (rawVal) => {
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return '-';
+    const bulanIndo = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+
+    if (typeof rawVal === 'number' && rawVal > 10000) {
+      const d = new Date(Math.round((rawVal - 25569) * 86400 * 1000));
+      if (!isNaN(d.getTime())) return `${d.getUTCDate()} ${bulanIndo[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+    }
+    if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+      return `${rawVal.getUTCDate()} ${bulanIndo[rawVal.getUTCMonth()]} ${rawVal.getUTCFullYear()}`;
+    }
+
+    const str = String(rawVal).trim().replace(/^'+/, '');
+    const mIso = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (mIso) {
+      const mm = Number(mIso[2]);
+      if (mm >= 1 && mm <= 12) return `${Number(mIso[3])} ${bulanIndo[mm - 1]} ${mIso[1]}`;
+    }
+    const mId = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (mId) {
+      const mm = Number(mId[2]);
+      if (mm >= 1 && mm <= 12) return `${Number(mId[1])} ${bulanIndo[mm - 1]} ${mId[3]}`;
+    }
+    return str;
+  };
+
+  // Helper: Format periode "2026-11" menjadi "November 2026"
+  const formatPayslipMonthTitle = (ym) => {
+    if (!ym || !/^\d{4}-\d{2}$/.test(String(ym).trim())) return ym || '-';
+    const [y, m] = String(ym).trim().split('-');
+    const bulanIndo = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    return `${bulanIndo[Number(m) - 1] || m} ${y}`;
+  };
+
+  // 1. Download Template Excel Payslip (Otomatis terisi NIK, Nama, Position, PTKP, Join Date, Benefit & Sheet Panduan)
+  const downloadPayslipTemplate = () => {
+    if (!selectedPayslipSite) {
+      alert("Atur terlebih dahulu Nama Tempat Kerja / Lokasi Site sebelum mendownload template!");
+      return;
+    }
+    if (!payslipPeriod) {
+      alert("Atur terlebih dahulu Periode Bulan & Tahun Penggajian sebelum mendownload template!");
       return;
     }
 
+    const siteEmployees = candidates
+      .filter(c => c.status === 'INTI' && c.lokasi_penempatan === selectedPayslipSite)
+      .sort((a, b) => (a.nama_lengkap || '').localeCompare(b.nama_lengkap || ''));
+
+    if (siteEmployees.length === 0) {
+      alert(`Tidak ditemukan karyawan aktif (INTI) pada tempat kerja "${selectedPayslipSite}".`);
+      return;
+    }
+
+    const templateRows = siteEmployees.map((emp, idx) => ({
+      "No": idx + 1,
+      "NIK Karyawan": String(emp.nik_karyawan || '').trim(),
+      "Nama Lengkap": emp.nama_lengkap || '',
+      "Position": emp.posisi_jabatan || '-',
+      "PTKP Status": emp.status_pernikahan || 'TK/0',
+      "Join Date": emp.tanggal_bergabung ? formatIndoDateText(emp.tanggal_bergabung) : '-',
+      "Tempat Kerja": selectedPayslipSite,
+      "Periode Gaji (YYYY-MM)": payslipPeriod,
+      // --- EARNING (Bebas tambah/hapus/edit kolom di Excel, dengan atau tanpa tanda +) ---
+      "Basic Salary": Number(emp.base_salary || 0),
+      "Positional Allowance": '',
+      "Transport Allowance": '',
+      "Meal Allowance": '',
+      "Communication Allowance": '',
+      "Operational Allowance": '',
+      "Overtime": '',
+      "BackPay": '',
+      // --- DEDUCTIONS (Gunakan awalan (-) untuk potongan baru, bebas tambah/hapus/edit) ---
+      "(-) Pension Plan (JHT 2%)": '',
+      "(-) Pension (JP 1%)": '',
+      "(-) BPJS Health 1%": '',
+      "(-) Tax (PPh 21)": '',
+      "(-) Absence Deduction": '',
+      "(-) Personal Loan": '',
+      // --- BENEFIT PERUSAHAAN (Gunakan awalan (Benefit) untuk benefit baru, tidak masuk THP) ---
+      "(Benefit) Pension Plan Company (JHT)": '',
+      "(Benefit) Pension Company (JP)": '',
+      "(Benefit) Accident Insurance Company (JKK)": '',
+      "(Benefit) Death Insurance Company (JK)": '',
+      "(Benefit) BPJS Health Company": '',
+      // --- INFO REKENING TRANSFER ---
+      "Bank Name": '',
+      "Account Number": '',
+      "Account Holder": emp.nama_lengkap || ''
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(templateRows);
+
+    // Paksa kolom NIK, PTKP Status, Join Date, Periode & Account Number menjadi TEXT ('@') agar tidak rusak di Excel
+    const headers = Object.keys(templateRows[0] || {});
+    const textColIndexes = ['NIK Karyawan', 'PTKP Status', 'Join Date', 'Periode Gaji (YYYY-MM)', 'Account Number']
+      .map(h => headers.indexOf(h))
+      .filter(i => i >= 0);
+
+    const range = XLSX.utils.decode_range(worksheet['!ref']);
+    for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+      textColIndexes.forEach(C => {
+        const addr = XLSX.utils.encode_cell({ r: R, c: C });
+        if (worksheet[addr]) {
+          worksheet[addr].t = 's';
+          worksheet[addr].z = '@';
+        }
+      });
+    }
+
+    worksheet['!cols'] = headers.map(h => {
+      if (h === 'No') return { wch: 5 };
+      if (h === 'Nama Lengkap' || h === 'Account Holder') return { wch: 28 };
+      if (h.startsWith('(Benefit)')) return { wch: 36 };
+      return { wch: 22 };
+    });
+
+    // Sheet 2: Panduan Pengisian untuk HRD (tidak mengganggu pembacaan upload karena sistem membaca Sheet 1)
+    const guideRows = [
+      { "Kategori Kolom": "Earning (Pendapatan / Penambah THP)", "Format Nama Kolom di Excel": "Nama bebas, dengan atau tanpa awalan (+)", "Contoh": "Bonus, Insentif, (+) Tunjangan Shift", "Keterangan": "Bebas tambah, ubah nama, atau hapus kolom. Sel kosong / 0 tidak tampil di slip." },
+      { "Kategori Kolom": "Deductions (Potongan / Pengurang THP)", "Format Nama Kolom di Excel": "Gunakan awalan (-)", "Contoh": "(-) Potongan Seragam, (-) Tax (PPh 21)", "Keterangan": "Bebas tambah, ubah nama, atau hapus kolom. Sel kosong / 0 tidak tampil di slip." },
+      { "Kategori Kolom": "Benefit* (Ditanggung Perusahaan)", "Format Nama Kolom di Excel": "Gunakan awalan (Benefit)", "Contoh": "(Benefit) BPJS Health Company, (Benefit) Asuransi Jiwa", "Keterangan": "Bebas tambah, ubah nama, atau hapus kolom. Tidak ikut menambah/mengurangi THP." },
+      { "Kategori Kolom": "Identitas & Rekening", "Format Nama Kolom di Excel": "Jangan ubah header bawaan", "Contoh": "NIK Karyawan, Nama Lengkap, PTKP Status, Join Date, Bank Name", "Keterangan": "Cukup isi NIK atau Nama Lengkap; sistem crosscheck otomatis ke database." }
+    ];
+    const guideSheet = XLSX.utils.json_to_sheet(guideRows);
+    guideSheet['!cols'] = [{ wch: 32 }, { wch: 34 }, { wch: 42 }, { wch: 52 }];
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Template_Payslip');
+    XLSX.utils.book_append_sheet(workbook, guideSheet, 'Panduan_Kolom');
+    const safeSite = selectedPayslipSite.replace(/[^a-zA-Z0-9]/g, '_');
+    XLSX.writeFile(workbook, `Template_Payslip_${safeSite}_${payslipPeriod}.xlsx`);
+  };
+
+  // Helper: Generate Password Unik 8 Karakter (Anti karakter mirip 0/O/1/I/L)
+  const generateUniquePayslipPassword = (usedSet) => {
+    const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    let pwd = '';
+    do {
+      pwd = '';
+      for (let i = 0; i < 8; i++) {
+        pwd += chars.charAt(Math.floor(Math.random() * chars.length));
+      }
+    } while (usedSet.has(pwd.toLowerCase()));
+    usedSet.add(pwd.toLowerCase());
+    return pwd;
+  };
+
+  // Helper: Ambil kunci unik record payslip (mendukung karyawan terdaftar & belum terdaftar DB)
+  const getExistingSlipKey = (slipRecord) => {
+    const cleanPeriod = String(slipRecord.period_month || '').trim();
+    if (slipRecord.user_id) {
+      return `uid_${String(slipRecord.user_id).trim()}__${cleanPeriod}`;
+    }
+    const meta = safeParseJSON(slipRecord.custom_details).find(c => c && c.type === 'meta') || {};
+    const idKey = String(meta.employee_nik || meta.employee_name || '').trim().toLowerCase();
+    const siteKey = String(slipRecord.site_location || '').trim().toLowerCase();
+    return `unreg_${idKey}__${cleanPeriod}__${siteKey}`;
+  };
+
+  // 2. Upload Excel Payslip (Crosscheck NIK <-> Nama + Mode Attention untuk Data Belum Ada di DB)
+  const handleUploadPayslipExcel = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
     setLoading(true);
+    setEditingPreviewIdx(null);
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
         const bstr = evt.target.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
+        const wb = XLSX.read(bstr, { type: 'binary', cellDates: false });
         const ws = wb.Sheets[wb.SheetNames[0]];
-        const data = XLSX.utils.sheet_to_json(ws, { defval: '' });
+        const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
 
-        if (data.length === 0) {
+        if (rows.length === 0) {
           alert("File Excel kosong atau format tidak sesuai!");
           return;
         }
 
-        const ignoredColumns = [
-          'no', 'nik', 'nik karyawan', 'nik / username', 
-          'nama', 'nama lengkap', 'nama karyawan', 
-          'gaji pokok', 'gaji pokok utama', 'gapok'
+        const [usersFreshRes, payFreshRes] = await Promise.all([
+          supabase.from('initial_users').select('id, nik, name, division, position'),
+          supabase.from('finance_payroll').select('id, user_id, period_month, site_location, custom_details, status, access_password')
+        ]);
+
+        const freshUsers = usersFreshRes.data || users || [];
+        const freshPayrolls = payFreshRes.data || payrollHistory || [];
+
+        const normalizeNameKey = (str) => String(str || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+        const userByNik = {};
+        const usersByName = {};
+        freshUsers.forEach(u => {
+          if (u.nik) userByNik[String(u.nik).trim().toLowerCase()] = u;
+          if (u.name) {
+            const nKey = normalizeNameKey(u.name);
+            if (!usersByName[nKey]) usersByName[nKey] = [];
+            usersByName[nKey].push(u);
+          }
+        });
+
+        const candidateByNik = {};
+        const candidatesByName = {};
+        candidates.forEach(c => {
+          if (c.nik_karyawan) candidateByNik[String(c.nik_karyawan).trim().toLowerCase()] = c;
+          if (c.nama_lengkap) {
+            const nKey = normalizeNameKey(c.nama_lengkap);
+            if (!candidatesByName[nKey]) candidatesByName[nKey] = [];
+            candidatesByName[nKey].push(c);
+          }
+        });
+
+        const existingPayrollMap = {};
+        freshPayrolls.forEach(p => {
+          const k = getExistingSlipKey(p);
+          if (k) existingPayrollMap[k] = p;
+        });
+
+        const ignoredHeaders = [
+          'no', 'nik', 'nik karyawan', 'nik / username', 'employee id',
+          'nama', 'nama lengkap', 'nama karyawan', 'employee name',
+          'position', 'posisi', 'jabatan', 'posisi jabatan',
+          'ptkp', 'ptkp status', 'status ptkp',
+          'join date', 'tanggal bergabung', 'tgl bergabung', 'tgl masuk',
+          'tempat kerja', 'lokasi', 'site', 'lokasi penempatan', 'penempatan', 'area / site',
+          'periode', 'periode gaji', 'periode gaji (yyyy-mm)', 'bulan', 'tanggal',
+          'basic salary', 'gaji pokok', 'gaji pokok utama', 'gapok',
+          'bank', 'bank name', 'nama bank',
+          'account number', 'no rekening', 'nomor rekening', 'rekening', 'no rek',
+          'account holder', 'atas nama', 'nama rekening',
+          'total', 'total earning', 'total gaji', 'total deductions', 'total potongan',
+          'total benefit', 'total befenit', 'thp', 'take home pay', 'gaji bersih', 'net salary', 'total terima'
         ];
 
-        let updatedCount = 0;
-        let notFoundNiks = [];
+        const benefitKeywords = ['company', 'perusahaan', 'accident insurance', 'death insurance', 'jkk', 'jk)', 'bpjs health company', 'benefit'];
+        const deductionKeywords = ['potongan', 'pot.', 'jht 2%', 'jp 1%', 'bpjs health 1%', 'bpjs', 'tax', 'pph', 'pajak', 'absence', 'deduction', 'loan', 'kasbon', 'denda', 'cicilan', 'pinjaman', 'mangkir', 'alpa', 'telat'];
 
-        for (const row of data) {
-          const rawNik = String(row['NIK Karyawan'] || row['NIK'] || row['NIK / Username'] || '').trim();
-          if (!rawNik || rawNik.toUpperCase().includes('CONTOH')) continue;
+        const seenInExcel = new Set();
+        const previewRows = [];
 
-          // Cari karyawan berdasarkan NIK di state candidates
-          const dbEmp = candidates.find(
-            c => c.nik_karyawan && String(c.nik_karyawan).trim().toLowerCase() === rawNik.toLowerCase()
-          );
+        rows.forEach((row, index) => {
+          const rawNik = String(row['NIK Karyawan'] ?? row['Employee ID'] ?? row['NIK'] ?? row['NIK / Username'] ?? '').trim();
+          const rawName = String(row['Nama Lengkap'] ?? row['Employee Name'] ?? row['Nama'] ?? row['Nama Karyawan'] ?? '').trim();
 
-          if (!dbEmp) {
-            notFoundNiks.push(rawNik);
-            continue;
+          if (!rawNik && !rawName) return;
+          if (rawNik.toUpperCase().includes('CONTOH')) return;
+
+          const nikKey = rawNik.toLowerCase();
+          const nameKey = normalizeNameKey(rawName);
+          const rawSite = String(row['Tempat Kerja'] ?? row['Lokasi Penempatan'] ?? row['Site'] ?? row['Area / Site'] ?? '').trim();
+          const targetSiteHint = (rawSite || selectedPayslipSite || '').trim().toLowerCase();
+
+          // Crosscheck dua arah (NIK <-> Nama)
+          let dbUser = null;
+          let dbCandidate = null;
+          let matchMethod = '';
+
+          if (nikKey && userByNik[nikKey]) {
+            dbUser = userByNik[nikKey];
+            dbCandidate =
+              candidateByNik[nikKey] ||
+              (dbUser.name ? (candidatesByName[normalizeNameKey(dbUser.name)] || [])[0] : null) ||
+              null;
+            matchMethod = 'NIK';
+          } else if (nameKey) {
+            let matchedUsers = usersByName[nameKey] || [];
+            if (matchedUsers.length === 0 && candidatesByName[nameKey]) {
+              const uniqueFromCand = {};
+              candidatesByName[nameKey].forEach(c => {
+                const cNik = c.nik_karyawan ? String(c.nik_karyawan).trim().toLowerCase() : '';
+                if (cNik && userByNik[cNik]) uniqueFromCand[userByNik[cNik].id] = userByNik[cNik];
+              });
+              matchedUsers = Object.values(uniqueFromCand);
+            }
+
+            if (matchedUsers.length === 1) {
+              dbUser = matchedUsers[0];
+              matchMethod = 'NAME';
+            } else if (matchedUsers.length > 1) {
+              const narrowed = matchedUsers.filter(u => {
+                const uNikKey = u.nik ? String(u.nik).trim().toLowerCase() : '';
+                const c = uNikKey ? candidateByNik[uNikKey] : null;
+                const empSite = String(c?.lokasi_penempatan || u.division || '').trim().toLowerCase();
+                return targetSiteHint && empSite === targetSiteHint;
+              });
+              if (narrowed.length === 1) {
+                dbUser = narrowed[0];
+                matchMethod = 'NAME';
+              } else {
+                matchMethod = 'AMBIGUOUS_NAME';
+              }
+            }
+
+            if (dbUser) {
+              const resolvedNikKey = dbUser.nik ? String(dbUser.nik).trim().toLowerCase() : '';
+              dbCandidate =
+                (resolvedNikKey && candidateByNik[resolvedNikKey]) ||
+                (candidatesByName[nameKey] || [])[0] ||
+                null;
+            } else {
+              const matchedCands = candidatesByName[nameKey] || [];
+              if (matchedCands.length === 1) dbCandidate = matchedCands[0];
+            }
+          } else if (nikKey && candidateByNik[nikKey]) {
+            dbCandidate = candidateByNik[nikKey];
           }
 
-          // Cek apakah kolom Gaji Pokok diisi
-          const rawGapok = row['Gaji Pokok'] ?? row['Gaji Pokok Utama'] ?? row['Gapok'] ?? '';
-          const parsedGapok = typeof rawGapok === 'number' 
-            ? rawGapok 
-            : Number(String(rawGapok).replace(/[^0-9-]/g, ''));
-          
-          const finalBaseSalary = (String(rawGapok).trim() !== '' && !isNaN(parsedGapok) && parsedGapok > 0)
-            ? parsedGapok
-            : Number(dbEmp.base_salary || 0);
+          const finalNik = String(dbUser?.nik || dbCandidate?.nik_karyawan || rawNik || '').trim();
+          const finalSite = rawSite || dbCandidate?.lokasi_penempatan || selectedPayslipSite || '-';
+          const rawPeriod = row['Periode Gaji (YYYY-MM)'] ?? row['Periode Gaji'] ?? row['Periode'] ?? row['Bulan'] ?? '';
+          const normalizedPeriod = normalizePayslipPeriod(rawPeriod, payslipPeriod);
 
-          // Ambil komponen gaji yang sudah ada sebelumnya di data karyawan
-          const existingComponents = safeParseJSON(dbEmp.salary_components);
-          const componentMap = {};
-          existingComponents.forEach(comp => {
-            if (comp && comp.name && Number(comp.amount) > 0) {
-              componentMap[comp.name.trim().toLowerCase()] = {
-                name: comp.name.trim(),
-                type: comp.type === 'deduction' ? 'deduction' : 'addition',
-                amount: Number(comp.amount)
-              };
+          const baseSalary = parsePayslipNominal(
+            row['Basic Salary'] ?? row['Gaji Pokok'] ?? row['Gaji Pokok Utama'] ?? row['Gapok'] ?? 0
+          );
+
+          const rawPosition = String(row['Position'] ?? row['Posisi Jabatan'] ?? row['Jabatan'] ?? row['Posisi'] ?? '').trim();
+          const rawPtkp = String(row['PTKP Status'] ?? row['PTKP'] ?? row['Status PTKP'] ?? '').trim();
+          const rawJoinDate = row['Join Date'] ?? row['Tanggal Bergabung'] ?? row['Tgl Bergabung'] ?? '';
+          const rawBankName = String(row['Bank Name'] ?? row['Nama Bank'] ?? row['Bank'] ?? '').trim();
+          const rawBankAccount = String(row['Account Number'] ?? row['No Rekening'] ?? row['Nomor Rekening'] ?? row['Rekening'] ?? '').trim().replace(/^'+/, '');
+          const rawBankHolder = String(row['Account Holder'] ?? row['Atas Nama'] ?? row['Nama Rekening'] ?? '').trim();
+
+          const officialName = dbUser?.name || dbCandidate?.nama_lengkap || rawName || 'Tanpa Nama';
+          const isUnregistered = !dbUser && matchMethod !== 'AMBIGUOUS_NAME';
+
+          const finalMeta = {
+            type: 'meta',
+            employee_name: officialName,
+            employee_nik: finalNik || '-',
+            is_unregistered: isUnregistered,
+            position: rawPosition || dbUser?.position || dbCandidate?.posisi_jabatan || '-',
+            ptkp_status: rawPtkp || dbCandidate?.status_pernikahan || '-',
+            join_date: String(rawJoinDate ?? '').trim() !== ''
+              ? formatIndoDateText(rawJoinDate)
+              : (dbCandidate?.tanggal_bergabung ? formatIndoDateText(dbCandidate.tanggal_bergabung) : '-'),
+            bank_name: rawBankName || '',
+            bank_account: rawBankAccount || '',
+            bank_holder: rawBankHolder || officialName
+          };
+
+          const customDetails = [];
+          let totalAddition = 0;
+          let totalDeduction = 0;
+          let totalBenefit = 0;
+
+          Object.keys(row).forEach(colKey => {
+            const cleanHeader = colKey.trim();
+            if (!cleanHeader || ignoredHeaders.includes(cleanHeader.toLowerCase())) return;
+
+            const amount = parsePayslipNominal(row[colKey]);
+            if (amount === 0) return;
+
+            const lowerHeader = cleanHeader.toLowerCase();
+            const absAmount = Math.abs(amount);
+
+            // Urutan prioritas tegas: (Benefit) -> (-) -> (+) -> keyword Benefit -> keyword Deduction -> default Earning
+            const hasExplicitBenefit =
+              lowerHeader.startsWith('(benefit)') ||
+              lowerHeader.startsWith('[benefit]') ||
+              lowerHeader.startsWith('benefit:') ||
+              lowerHeader.startsWith('benefit -');
+
+            const hasExplicitDeduction = cleanHeader.startsWith('(-)') || amount < 0;
+            const hasExplicitEarning = cleanHeader.startsWith('(+)') || cleanHeader.startsWith('+');
+
+            if (hasExplicitBenefit || (!hasExplicitDeduction && !hasExplicitEarning && benefitKeywords.some(kw => lowerHeader.includes(kw)))) {
+              const compName = cleanHeader.replace(/^\(benefit\)\s*|^\[benefit\]\s*|^benefit\s*[:\-]\s*/i, '').trim();
+              customDetails.push({ name: compName, type: 'benefit', amount: absAmount });
+              totalBenefit += absAmount;
+              return;
             }
+
+            if (hasExplicitDeduction || (!hasExplicitEarning && deductionKeywords.some(kw => lowerHeader.includes(kw)))) {
+              const compName = cleanHeader.replace(/^\(-\)\s*/g, '').trim();
+              customDetails.push({ name: compName, type: 'deduction', amount: absAmount });
+              totalDeduction += absAmount;
+              return;
+            }
+
+            const compName = cleanHeader.replace(/^\(\+\)\s*|^\+\s*/g, '').trim();
+            customDetails.push({ name: compName, type: 'earning', amount: absAmount });
+            totalAddition += absAmount;
           });
 
-          // Pindai seluruh kolom dinamis di Excel
-          Object.keys(row).forEach(colName => {
-            const cleanHeader = colName.trim();
-            if (!cleanHeader || ignoredColumns.includes(cleanHeader.toLowerCase())) return;
+          customDetails.push(finalMeta);
+          const netSalary = Math.max(0, baseSalary + totalAddition - totalDeduction);
 
-            const rawVal = row[colName];
-            const strVal = String(rawVal ?? '').trim();
-            if (strVal === '' || strVal === '-') return; // Jika kosong, JANGAN tambahkan apapun ke data karyawan
+          const errors = [];
+          const warnings = [];
 
-            const numVal = typeof rawVal === 'number'
-              ? rawVal
-              : Number(strVal.replace(/[^0-9-]/g, ''));
+          if (matchMethod === 'AMBIGUOUS_NAME') {
+            errors.push(`Ada lebih dari 1 karyawan bernama "${rawName}". Harap edit & isi NIK agar tidak salah orang.`);
+          }
+          if (!normalizedPeriod) errors.push(`Format periode tidak valid ("${rawPeriod}")`);
 
-            // Hanya tambahkan jika ada isinya dan bukan 0
-            if (!isNaN(numVal) && numVal !== 0) {
-              const isDeduction = cleanHeader.startsWith('(-)') || cleanHeader.toLowerCase().includes('potongan') || numVal < 0;
-              const compName = cleanHeader.replace(/^\(\+\)|\(-\)/g, '').trim();
-              const compKey = compName.toLowerCase();
+          const dupKey = dbUser
+            ? `uid_${String(dbUser.id).trim()}__${normalizedPeriod || 'INVALID'}`
+            : `unreg_${(finalNik || officialName).toLowerCase()}__${normalizedPeriod || 'INVALID'}__${finalSite.toLowerCase()}`;
 
-              componentMap[compKey] = {
-                name: compName,
-                type: isDeduction ? 'deduction' : 'addition',
-                amount: Math.abs(numVal)
-              };
+          if (normalizedPeriod && seenInExcel.has(dupKey)) {
+            errors.push("Data ganda (karyawan & periode yang sama muncul lebih dari 1x di file Excel)");
+          } else if (normalizedPeriod) {
+            seenInExcel.add(dupKey);
+          }
+
+          if (isUnregistered) {
+            if (dbCandidate) {
+              warnings.push(`ATTENTION: "${dbCandidate.nama_lengkap}" ada di HRIS, tapi belum punya akun portal ERP. Cek ulang atau konfirmasi untuk tetap buat slip via link.`);
+            } else {
+              warnings.push(`ATTENTION: Nama/NIK tidak ditemukan di database. Cek ulang (edit jika salah ketik) atau konfirmasi untuk tetap buat slip.`);
             }
+          } else if (matchMethod === 'NAME') {
+            if (!rawNik) {
+              warnings.push(`Cocok via Nama (NIK otomatis dari DB: ${finalNik || '-'})`);
+            } else if (finalNik && rawNik.toLowerCase() !== finalNik.toLowerCase()) {
+              warnings.push(`NIK Excel ("${rawNik}") berbeda; dicocokkan via Nama ke NIK DB: ${finalNik}`);
+            }
+          } else if (matchMethod === 'NIK' && rawName && normalizeNameKey(rawName) !== normalizeNameKey(officialName)) {
+            warnings.push(`Nama di Excel ("${rawName}") beda dengan DB ("${officialName}")`);
+          }
+
+          if (payslipPeriod && normalizedPeriod && normalizedPeriod !== payslipPeriod) {
+            warnings.push(`Periode Excel (${normalizedPeriod}) beda dengan filter (${payslipPeriod})`);
+          }
+          if (netSalary === 0 && baseSalary === 0) {
+            warnings.push("Basic Salary & THP bernilai Rp 0");
+          }
+
+          const existingKey = normalizedPeriod ? dupKey : null;
+          const existingRec = existingKey ? existingPayrollMap[existingKey] : null;
+
+          previewRows.push({
+            rowNumber: index + 2,
+            nik: finalNik,
+            excelName: rawName,
+            officialName: officialName,
+            user_id: dbUser?.id || null,
+            candidate_id: dbCandidate?.id || null,
+            isUnregistered: isUnregistered,
+            isConfirmed: !isUnregistered, // Data tidak ada di DB WAJIB dikonfirmasi dulu sebelum bisa upload
+            site_location: finalSite,
+            period_month: normalizedPeriod,
+            base_salary: baseSalary,
+            custom_details: customDetails,
+            total_addition: totalAddition,
+            total_deduction: totalDeduction,
+            total_benefit: totalBenefit,
+            net_salary: netSalary,
+            existing_id: existingRec?.id || null,
+            existing_status: existingRec?.status || null,
+            errors,
+            warnings,
+            isValid: errors.length === 0
           });
+        });
 
-          const finalComponents = Object.values(componentMap);
-
-          // Update ke tabel candidates
-          const { error: candErr } = await supabase
-            .from('candidates')
-            .update({
-              base_salary: finalBaseSalary,
-              salary_components: finalComponents
-            })
-            .eq('id', dbEmp.id);
-
-          if (candErr) throw candErr;
-
-          // Sinkronkan juga ke tabel initial_users (jika sudah punya akun portal)
-          await supabase
-            .from('initial_users')
-            .update({
-              base_salary: finalBaseSalary,
-              salary_components: finalComponents
-            })
-            .eq('nik', dbEmp.nik_karyawan);
-
-          updatedCount++;
+        if (previewRows.length === 0) {
+          alert("Tidak ada baris karyawan valid yang terbaca dari file Excel.");
+          return;
         }
 
-        await fetchData();
-        let msg = `SUKSES: Berhasil memperbarui Gaji Pokok & Komponen Tunjangan untuk ${updatedCount} karyawan!`;
-        if (notFoundNiks.length > 0) {
-          msg += `\n\nCatatan: ${notFoundNiks.length} NIK tidak ditemukan di database (${notFoundNiks.slice(0, 5).join(', ')}).`;
-        }
-        alert(msg);
+        setPayslipPreviewFileName(file.name);
+        setPayslipPreviewData(previewRows);
       } catch (err) {
-        alert("Gagal mengupload data gaji & tunjangan: " + err.message);
+        alert("Gagal membaca file Excel Payslip: " + err.message);
       } finally {
         setLoading(false);
         e.target.value = null;
@@ -1299,343 +1704,750 @@ const AdminDashboard = ({ setAuth }) => {
     reader.readAsBinaryString(file);
   };
 
-  // 3. Tarik Data Absensi Otomatis dari Menu Rekap Absensi (Tanpa Upload Ulang)
-  const handleLoadAttendanceForPayroll = () => {
-    if (!selectedPayrollSite) {
-      alert("Pilih Lokasi Cabang/Client terlebih dahulu.");
-      return;
-    }
-    if (!payrollPeriod) {
-      alert("Pilih Periode Gaji (Bulan) terlebih dahulu.");
-      return;
-    }
+  // 2B. Edit Inline NIK/Nama pada Tabel Pratinjau & Cek Ulang Otomatis ke Database
+  const handleSaveInlinePreviewEdit = (rowIndex) => {
+    const newNik = String(editPreviewForm.nik || '').trim();
+    const newName = String(editPreviewForm.name || '').trim();
+    if (!newNik && !newName) return alert('NIK atau Nama tidak boleh keduanya kosong.');
 
-    const siteCandidates = candidates.filter(
-      c => c.lokasi_penempatan === selectedPayrollSite && c.status === 'INTI'
-    );
+    const normalizeNameKey = (str) => String(str || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const nikKey = newNik.toLowerCase();
+    const nameKey = normalizeNameKey(newName);
 
-    if (siteCandidates.length === 0) {
-      alert(`Tidak ada karyawan aktif (INTI) yang terdaftar di penempatan "${selectedPayrollSite}".`);
-      return;
-    }
+    const matchedUser =
+      (nikKey && users.find(u => u.nik && String(u.nik).trim().toLowerCase() === nikKey)) ||
+      (nameKey && users.find(u => u.name && normalizeNameKey(u.name) === nameKey)) ||
+      null;
 
-    // Kumpulkan semua jenis komponen gaji/tunjangan yang dimiliki karyawan di site ini
-    const colMap = {};
-    siteCandidates.forEach(emp => {
-      const comps = safeParseJSON(emp.salary_components);
-      comps.forEach(comp => {
-        if (comp && comp.name && Number(comp.amount) > 0) {
-          const compType = comp.type === 'deduction' ? 'deduction' : 'addition';
-          const key = `${comp.name.trim().toLowerCase()}__${compType}`;
-          if (!colMap[key]) {
-            colMap[key] = {
-              id: 'col_' + key.replace(/[^a-z0-9]/g, '_'),
-              name: comp.name.trim(),
-              type: compType
-            };
-          }
-        }
-      });
-    });
+    const matchedCand =
+      (matchedUser?.nik && candidates.find(c => c.nik_karyawan && String(c.nik_karyawan).trim().toLowerCase() === String(matchedUser.nik).trim().toLowerCase())) ||
+      (nikKey && candidates.find(c => c.nik_karyawan && String(c.nik_karyawan).trim().toLowerCase() === nikKey)) ||
+      (nameKey && candidates.find(c => c.nama_lengkap && normalizeNameKey(c.nama_lengkap) === nameKey)) ||
+      null;
 
-    const dynamicColumns = Object.values(colMap);
-    setPayrollColumns(dynamicColumns);
+    const updated = [...payslipPreviewData];
+    const target = updated[rowIndex];
+    const isNowUnregistered = !matchedUser;
+    const resolvedName = matchedUser?.name || matchedCand?.nama_lengkap || newName;
+    const resolvedNik = String(matchedUser?.nik || matchedCand?.nik_karyawan || newNik || '').trim();
 
-    let totalAttendanceRecordsMatched = 0;
-    const pembagiHari = Number(totalHariKerjaSebulan) > 0 ? Number(totalHariKerjaSebulan) : 22;
-
-    const processedPayrollData = siteCandidates.map(dbKaryawan => {
-      const nik = String(dbKaryawan.nik_karyawan || '').trim();
-      const empAtt = attendanceData.find(
-        a => String(a.nik || '').trim().toLowerCase() === nik.toLowerCase()
-      );
-
-      // Filter record absensi sesuai periode bulan yang dipilih
-      const periodRecords = empAtt
-        ? empAtt.records.filter(r => r.tanggal && r.tanggal.startsWith(payrollPeriod))
-        : [];
-
-      let totalHariKerja = 0;
-      let totalPotonganTelat = 0;
-      let jumlahHariTelat = 0;
-
-      periodRecords.forEach(rec => {
-        totalAttendanceRecordsMatched++;
-        const ket = String(rec.keterangan_asli || '').toLowerCase();
-        const isLiburOrLeave = ket.includes('libur') || ket.includes('off') || ket.includes('izin') || ket.includes('cuti');
-        const hasJamMasuk = rec.jamMasuk && rec.jamMasuk !== '-' && !String(rec.jamMasuk).toLowerCase().includes('belum');
-
-        if (!isLiburOrLeave && (hasJamMasuk || ket.includes('hadir'))) {
-          totalHariKerja += 1;
-
-          // Cek telat berdasarkan batas jamMasukKerja atau telatMenit dari rekap absensi
-          const isLateByClock = hasJamMasuk && rec.jamMasuk > jamMasukKerja;
-          const isLateByRecord = Number(rec.telatMenit || 0) > 0;
-
-          if (isLateByClock || isLateByRecord) {
-            jumlahHariTelat += 1;
-            totalPotonganTelat += Number(nominalPotonganTelat || 0);
-          }
-        }
-      });
-
-      // Petakan nilai komponen tunjangan/potongan dari data karyawan
-      const customValues = {};
-      dynamicColumns.forEach(col => {
-        customValues[col.id] = 0;
-      });
-
-      const empComps = safeParseJSON(dbKaryawan.salary_components);
-      empComps.forEach(comp => {
-        if (comp && comp.name && Number(comp.amount) > 0) {
-          const compType = comp.type === 'deduction' ? 'deduction' : 'addition';
-          const key = `${comp.name.trim().toLowerCase()}__${compType}`;
-          const matchedCol = colMap[key];
-          if (matchedCol) {
-            customValues[matchedCol.id] = Number(comp.amount);
-          }
-        }
-      });
-
-      const gajiPokok = Number(dbKaryawan.base_salary || 0);
-      const gajiProrata = Math.round((gajiPokok / pembagiHari) * totalHariKerja);
-
-      return {
-        candidate_id: dbKaryawan.id,
-        nik: nik,
-        nama: dbKaryawan.nama_lengkap,
-        posisi: dbKaryawan.posisi_jabatan || '-',
-        valid_db: true,
-        gaji_pokok_bulanan: gajiPokok,
-        total_hari_kerja: totalHariKerja,
-        jumlah_hari_telat: jumlahHariTelat,
-        total_potongan_telat: totalPotonganTelat,
-        gaji_prorata: gajiProrata,
-        custom_values: customValues
-      };
-    });
-
-    if (totalAttendanceRecordsMatched === 0) {
-      const tetapLanjut = window.confirm(
-        `Perhatian: Belum ditemukan rekaman absensi pada menu Upload Absensi untuk site "${selectedPayrollSite}" di periode "${payrollPeriod}".\n\nApakah Anda tetap ingin melanjutkan proses payroll (kehadiran awal = 0 dan dapat disesuaikan manual)?`
-      );
-      if (!tetapLanjut) return;
-    }
-
-    setParsedAttendance(processedPayrollData);
-    setPayrollStep(1);
-  };
-
-  // 4. Penyesuaian Gaji Pokok Langsung di Menu Payroll
-  const handleBaseSalaryChange = (empNik, newGapokValue) => {
-    const gapokNum = Number(newGapokValue) || 0;
-    const pembagiHari = Number(totalHariKerjaSebulan) > 0 ? Number(totalHariKerjaSebulan) : 22;
-
-    const updated = parsedAttendance.map(emp => {
-      if (emp.nik === empNik) {
-        const newProrata = Math.round((gapokNum / pembagiHari) * Number(emp.total_hari_kerja || 0));
+    // Perbarui metadata di dalam custom_details
+    const updatedDetails = target.custom_details.map(c => {
+      if (c && c.type === 'meta') {
         return {
-          ...emp,
-          gaji_pokok_bulanan: gapokNum,
-          gaji_prorata: newProrata
+          ...c,
+          employee_name: resolvedName,
+          employee_nik: resolvedNik || '-',
+          is_unregistered: isNowUnregistered,
+          position: matchedUser?.position || matchedCand?.posisi_jabatan || c.position || '-',
+          ptkp_status: matchedCand?.status_pernikahan || c.ptkp_status || '-',
+          join_date: matchedCand?.tanggal_bergabung ? formatIndoDateText(matchedCand.tanggal_bergabung) : (c.join_date || '-'),
+          bank_holder: c.bank_holder || resolvedName
         };
       }
-      return emp;
+      return c;
     });
-    setParsedAttendance(updated);
-  };
 
-  // 5. Tambah & Hapus Kolom Komponen Gaji (Tunjangan / Potongan)
-  const handleAddCustomColumn = (e) => {
-    e.preventDefault();
-    if (!newColName.trim()) return;
-    const newId = 'col_' + Date.now();
-
-    setPayrollColumns([...payrollColumns, { id: newId, name: newColName.trim(), type: newColType }]);
-
-    const updatedData = parsedAttendance.map(emp => ({
-      ...emp,
-      custom_values: { ...emp.custom_values, [newId]: 0 }
-    }));
-    setParsedAttendance(updatedData);
-    setShowAddComponent(false);
-    setNewColName('');
-  };
-
-  const handleDeletePayrollColumn = (colId, colName) => {
-    if (!window.confirm(`Hapus kolom komponen "${colName}" dari tabel payroll ini?`)) return;
-    setPayrollColumns(payrollColumns.filter(c => c.id !== colId));
-    setParsedAttendance(parsedAttendance.map(emp => {
-      const updatedValues = { ...emp.custom_values };
-      delete updatedValues[colId];
-      return { ...emp, custom_values: updatedValues };
-    }));
-  };
-
-  const handleCustomValueChange = (empNik, colId, value) => {
-    const updated = parsedAttendance.map(emp => {
-      if (emp.nik === empNik) {
-        return { ...emp, custom_values: { ...emp.custom_values, [colId]: Number(value) } };
-      }
-      return emp;
-    });
-    setParsedAttendance(updated);
-  };
-
-  // 6. Simpan Penyesuaian Gaji Pokok & Komponen Tunjangan dari Payroll ke Data Karyawan (Database)
-  const savePayrollMasterToEmployeeDB = async (silent = false) => {
-    try {
-      if (!silent) setLoading(true);
-
-      for (const item of parsedAttendance) {
-        // Hanya simpan komponen yang ada isinya (nominal > 0) ke data karyawan
-        const activeComponents = [];
-        payrollColumns.forEach(col => {
-          const val = Number(item.custom_values?.[col.id] || 0);
-          if (val > 0) {
-            activeComponents.push({
-              name: col.name,
-              type: col.type === 'deduction' ? 'deduction' : 'addition',
-              amount: val
-            });
-          }
-        });
-
-        const gapok = Number(item.gaji_pokok_bulanan || 0);
-
-        if (item.candidate_id) {
-          await supabase
-            .from('candidates')
-            .update({
-              base_salary: gapok,
-              salary_components: activeComponents
-            })
-            .eq('id', item.candidate_id);
-        } else if (item.nik) {
-          await supabase
-            .from('candidates')
-            .update({
-              base_salary: gapok,
-              salary_components: activeComponents
-            })
-            .eq('nik_karyawan', item.nik);
-        }
-
-        if (item.nik) {
-          await supabase
-            .from('initial_users')
-            .update({
-              base_salary: gapok,
-              salary_components: activeComponents
-            })
-            .eq('nik', item.nik);
-        }
-      }
-
-      await fetchData();
-      if (!silent) {
-        alert("SUKSES: Penyesuaian Gaji Pokok & Komponen Tunjangan berhasil disimpan ke Master Data Karyawan!");
-      }
-    } catch (err) {
-      if (!silent) alert("Gagal menyimpan ke data karyawan: " + err.message);
-      console.error("Error sync master gaji karyawan:", err);
-    } finally {
-      if (!silent) setLoading(false);
+    const nextWarnings = [];
+    if (isNowUnregistered) {
+      nextWarnings.push('ATTENTION: Data masih belum ditemukan di database. Centang "Konfirmasi Lanjut" jika tetap ingin membuat slip.');
     }
+
+    updated[rowIndex] = {
+      ...target,
+      nik: resolvedNik,
+      excelName: newName,
+      officialName: resolvedName,
+      user_id: matchedUser?.id || null,
+      candidate_id: matchedCand?.id || null,
+      isUnregistered: isNowUnregistered,
+      isConfirmed: !isNowUnregistered,
+      custom_details: updatedDetails,
+      errors: target.period_month ? [] : ['Format periode tidak valid'],
+      warnings: nextWarnings,
+      isValid: !!target.period_month
+    };
+
+    setPayslipPreviewData(updated);
+    setEditingPreviewIdx(null);
   };
 
-  const hitungTHP = (item) => {
-    let total = Number(item.gaji_prorata || 0) - Number(item.total_potongan_telat || 0);
+  // 2C. Toggle Konfirmasi Baris Belum Terdaftar (Satuan / Semua)
+  const toggleConfirmUnregisteredRow = (rowIndex) => {
+    setPayslipPreviewData(prev =>
+      prev.map((row, idx) => idx === rowIndex ? { ...row, isConfirmed: !row.isConfirmed } : row)
+    );
+  };
 
-    payrollColumns.forEach(col => {
-      const val = Number(item.custom_values?.[col.id] || 0);
-      if (col.type === 'addition') total += val;
-      else if (col.type === 'deduction') total -= val;
+  const handleConfirmAllUnregistered = () => {
+    setPayslipPreviewData(prev =>
+      prev.map(row => row.isUnregistered ? { ...row, isConfirmed: true } : row)
+    );
+  };
+
+  // 2D. Buka Modal Editor Komponen Gaji (Edit / Tambah / Hapus Earning, Deduction, Benefit & Info Slip Sebelum Rilis)
+  const openPayslipComponentEditor = (rowIndex) => {
+    const row = payslipPreviewData[rowIndex];
+    if (!row) return;
+    const rawDetails = safeParseJSON(row.custom_details);
+    const metaObj = rawDetails.find(c => c && c.type === 'meta') || {};
+    const compItems = rawDetails
+      .filter(c => c && c.type !== 'meta')
+      .map((c, idx) => ({
+        _uid: `comp_${Date.now()}_${idx}`,
+        name: c.name || '',
+        type: c.type === 'deduction' ? 'deduction' : c.type === 'benefit' ? 'benefit' : 'earning',
+        amount: Number(c.amount) || 0
+      }));
+
+    setEditCompForm({
+      base_salary: Number(row.base_salary) || 0,
+      items: compItems,
+      meta: {
+        ...metaObj,
+        type: 'meta',
+        employee_name: metaObj.employee_name || row.officialName,
+        employee_nik: metaObj.employee_nik || row.nik || '-',
+        is_unregistered: row.isUnregistered,
+        position: metaObj.position || '-',
+        ptkp_status: metaObj.ptkp_status || '-',
+        join_date: metaObj.join_date || '-',
+        bank_name: metaObj.bank_name || '',
+        bank_account: metaObj.bank_account || '',
+        bank_holder: metaObj.bank_holder || row.officialName
+      }
     });
-    return total > 0 ? total : 0;
+    setNewCompDraft({ name: '', type: 'earning', amount: '' });
+    setEditingCompRowIdx(rowIndex);
   };
 
-  const submitToFinance = async () => {
-    if (parsedAttendance.length === 0) {
-      alert("Tidak ada data payroll untuk dikirim.");
+  const handleAddDraftComponentToEditor = () => {
+    const cleanName = String(newCompDraft.name || '').trim();
+    const numAmt = Math.abs(parsePayslipNominal(newCompDraft.amount));
+    if (!cleanName) return alert('Isi nama komponen terlebih dahulu.');
+    if (numAmt <= 0) return alert('Nominal komponen harus lebih dari 0.');
+
+    setEditCompForm(prev => ({
+      ...prev,
+      items: [
+        ...prev.items,
+        { _uid: `comp_${Date.now()}_${Math.random()}`, name: cleanName, type: newCompDraft.type, amount: numAmt }
+      ]
+    }));
+    setNewCompDraft({ name: '', type: newCompDraft.type, amount: '' });
+  };
+
+  const handleSavePayslipComponentEditor = () => {
+    if (editingCompRowIdx === null) return;
+
+    // Jika HRD mengetik di baris Tambah Komponen tapi lupa klik tombol "+ Tambah", otomatis ikut dimasukkan
+    let finalItems = [...editCompForm.items];
+    const draftName = String(newCompDraft.name || '').trim();
+    const draftAmt = Math.abs(parsePayslipNominal(newCompDraft.amount));
+    if (draftName && draftAmt > 0) {
+      finalItems.push({ name: draftName, type: newCompDraft.type, amount: draftAmt });
+    }
+
+    const cleanedDetails = finalItems
+      .filter(it => String(it.name || '').trim() !== '' && Number(it.amount) > 0)
+      .map(it => ({
+        name: String(it.name).trim(),
+        type: it.type === 'deduction' ? 'deduction' : it.type === 'benefit' ? 'benefit' : 'earning',
+        amount: Math.abs(Math.round(Number(it.amount) || 0))
+      }));
+
+    const newBaseSalary = Math.max(0, Math.round(Number(editCompForm.base_salary) || 0));
+    const totalAddition = cleanedDetails.filter(c => c.type === 'earning').reduce((s, c) => s + c.amount, 0);
+    const totalDeduction = cleanedDetails.filter(c => c.type === 'deduction').reduce((s, c) => s + c.amount, 0);
+    const totalBenefit = cleanedDetails.filter(c => c.type === 'benefit').reduce((s, c) => s + c.amount, 0);
+    const newNetSalary = Math.max(0, newBaseSalary + totalAddition - totalDeduction);
+
+    const updatedMeta = { ...editCompForm.meta, type: 'meta' };
+    const finalCustomDetails = [...cleanedDetails, updatedMeta];
+
+    setPayslipPreviewData(prev =>
+      prev.map((row, idx) => {
+        if (idx !== editingCompRowIdx) return row;
+        const filteredWarnings = (row.warnings || []).filter(w => !w.includes('bernilai Rp 0'));
+        if (newBaseSalary === 0 && newNetSalary === 0) {
+          filteredWarnings.push('Basic Salary & THP bernilai Rp 0');
+        }
+        return {
+          ...row,
+          base_salary: newBaseSalary,
+          custom_details: finalCustomDetails,
+          total_addition: totalAddition,
+          total_deduction: totalDeduction,
+          total_benefit: totalBenefit,
+          net_salary: newNetSalary,
+          warnings: filteredWarnings
+        };
+      })
+    );
+
+    setEditingCompRowIdx(null);
+  };
+
+  // 3. Simpan / Terbitkan Payslip (Blokir jika ada data belum terdaftar yg belum dikonfirmasi + Generate Password Unik)
+  const handleSavePayslipsToDB = async () => {
+    if (isSavingPayslip) return;
+
+    const rawValidRows = payslipPreviewData.filter(r => r.isValid);
+    if (rawValidRows.length === 0) {
+      alert("Tidak ada baris payslip yang valid untuk disimpan.");
       return;
     }
+
+    // GERBANG KONFIRMASI WAJIB: Tidak bisa upload sebelum semua data belum terdaftar dicek & dikonfirmasi
+    const unconfirmedRows = rawValidRows.filter(r => r.isUnregistered && !r.isConfirmed);
+    if (unconfirmedRows.length > 0) {
+      const sampleNames = unconfirmedRows.slice(0, 5).map(r => `• ${r.officialName} (NIK: ${r.nik || '-'})`).join('\n');
+      alert(
+        `PERHATIAN (KONFIRMASI DIPERLUKAN):\n\nTerdapat ${unconfirmedRows.length} data karyawan yang TIDAK DITEMUKAN di database:\n${sampleNames}${unconfirmedRows.length > 5 ? '\n...dan lainnya' : ''}\n\nSilakan cek ulang data tersebut (klik "Edit" jika ada salah ketik) atau centang "Konfirmasi Lanjut" pada setiap baris kuning terlebih dahulu sebelum menerbitkan slip gaji.`
+      );
+      return;
+    }
+
+    // Deduplikasi internal pakai objek biasa (hindari bentrok ikon Map)
+    const uniqueValidMap = {};
+    rawValidRows.forEach(item => {
+      const key = item.user_id
+        ? `uid_${String(item.user_id).trim()}__${String(item.period_month).trim()}`
+        : `unreg_${String(item.nik || item.officialName).trim().toLowerCase()}__${String(item.period_month).trim()}__${String(item.site_location).trim().toLowerCase()}`;
+      uniqueValidMap[key] = item;
+    });
+    const validRows = Object.values(uniqueValidMap);
+
+    const unregCount = validRows.filter(r => r.isUnregistered).length;
+    const confirmMsg = unregCount > 0
+      ? `Terbitkan ${validRows.length} data Payslip?\n\nTermasuk ${unregCount} karyawan belum terdaftar di database (sudah Anda konfirmasi) dan password unik akan otomatis dibuat untuk masing-masing slip. Lanjutkan?`
+      : `Terbitkan ${validRows.length} data Payslip langsung ke ERP & Link Portal (dengan password unik otomatis per slip)?`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    setIsSavingPayslip(true);
+    setLoading(true);
+    try {
+      const { data: latestExisting, error: checkErr } = await supabase
+        .from('finance_payroll')
+        .select('id, user_id, period_month, site_location, custom_details, access_password');
+
+      if (checkErr) throw checkErr;
+
+      const latestMap = {};
+      const usedPasswords = new Set();
+
+      (latestExisting || []).forEach(p => {
+        if (p.access_password) usedPasswords.add(String(p.access_password).trim().toLowerCase());
+        const key = getExistingSlipKey(p);
+        if (!latestMap[key]) latestMap[key] = [];
+        latestMap[key].push(p);
+      });
+
+      const toInsert = [];
+      const toUpdate = [];
+      const duplicateIdsToDelete = [];
+
+      validRows.forEach(item => {
+        const cleanPeriod = String(item.period_month).trim();
+        const key = item.user_id
+          ? `uid_${String(item.user_id).trim()}__${cleanPeriod}`
+          : `unreg_${String(item.nik || item.officialName).trim().toLowerCase()}__${cleanPeriod}__${String(item.site_location).trim().toLowerCase()}`;
+
+        const existingRows = latestMap[key] || [];
+        // Pertahankan password lama jika slip periode ini sedang diperbarui; buat password baru jika belum ada
+        const existingPwd = existingRows[0]?.access_password;
+        const finalPassword = existingPwd || generateUniquePayslipPassword(usedPasswords);
+
+        const payload = {
+          user_id: item.user_id || null,
+          period_month: cleanPeriod,
+          base_salary: item.base_salary,
+          custom_details: item.custom_details,
+          net_salary: item.net_salary,
+          site_location: item.site_location,
+          status: 'PAID',
+          access_password: finalPassword
+        };
+
+        if (existingRows.length > 0) {
+          toUpdate.push({ id: existingRows[0].id, payload });
+          if (existingRows.length > 1) {
+            existingRows.slice(1).forEach(extra => duplicateIdsToDelete.push(extra.id));
+          }
+        } else {
+          toInsert.push(payload);
+        }
+      });
+
+      if (toInsert.length > 0) {
+        const { error: insErr } = await supabase.from('finance_payroll').insert(toInsert);
+        if (insErr) throw insErr;
+      }
+
+      for (const upd of toUpdate) {
+        const { error: updErr } = await supabase
+          .from('finance_payroll')
+          .update(upd.payload)
+          .eq('id', upd.id);
+        if (updErr) throw updErr;
+      }
+
+      if (duplicateIdsToDelete.length > 0) {
+        await supabase.from('finance_payroll').delete().in('id', duplicateIdsToDelete);
+      }
+
+      setPayslipSaveSummary({ inserted: toInsert.length, updated: toUpdate.length, skipped: 0 });
+      await fetchData();
+
+      setShowPayslipSuccessModal(true);
+      setTimeout(() => {
+        setShowPayslipSuccessModal(false);
+        setPayslipPreviewData([]);
+        setPayslipPreviewFileName('');
+        handleNavClick('PAYSLIP', 'SUMMARY', 'Riwayat Data Payslip');
+      }, 2200);
+    } catch (err) {
+      alert("Gagal menyimpan Payslip: " + err.message);
+    } finally {
+      setIsSavingPayslip(false);
+      setLoading(false);
+    }
+  };
+
+  // 4. Hapus 1 Data Payslip di Halaman Riwayat
+  const handleDeletePayslip = async (slip) => {
+    if (!user?.can_delete_hrd && user?.role !== 'admin') {
+      alert('Anda tidak memiliki hak hapus data payslip.');
+      return;
+    }
+    const meta = getPayslipEmployeeMeta(slip);
+    if (!window.confirm(`Hapus payslip "${meta.name}" periode ${slip.period_month} secara permanen?`)) return;
 
     try {
       setLoading(true);
-
-      // Simpan otomatis penyesuaian Gaji Pokok & Tunjangan terbaru ke Master Data Karyawan
-      await savePayrollMasterToEmployeeDB(true);
-
-      // Ambil data karyawan di database berdasarkan NIK untuk mendapatkan user_id
-      const { data: dbUsers, error: userErr } = await supabase.from('initial_users').select('id, nik');
-      if (userErr) throw userErr;
-
-      const userNikMap = {};
-      if (dbUsers) {
-        dbUsers.forEach(u => {
-          if (u.nik) userNikMap[String(u.nik).trim().toLowerCase()] = u.id;
-        });
-      }
-
-      // Siapkan payload untuk dimasukkan ke tabel finance_payroll Supabase
-      const payloads = parsedAttendance.map(item => {
-        const userId = userNikMap[String(item.nik || '').trim().toLowerCase()];
-        const finalThp = hitungTHP(item);
-
-        // Susun rincian komponen gaji (tunjangan & potongan) yang ada isinya
-        const dynamicDetails = [];
-        payrollColumns.forEach(col => {
-          const val = Number(item.custom_values?.[col.id] || 0);
-          if (val > 0) {
-            dynamicDetails.push({
-              name: col.name,
-              type: col.type === 'addition' ? 'earning' : 'deduction',
-              amount: val
-            });
-          }
-        });
-
-        if (Number(item.total_potongan_telat || 0) > 0) {
-          dynamicDetails.push({
-            name: 'Potongan Keterlambatan',
-            type: 'deduction',
-            amount: Number(item.total_potongan_telat)
-          });
-        }
-
-        return {
-          user_id: userId || null,
-          period_month: payrollPeriod,
-          base_salary: Number(item.gaji_prorata || item.gaji_pokok_bulanan || 0),
-          custom_details: dynamicDetails,
-          net_salary: finalThp,
-          site_location: selectedPayrollSite,
-          status: 'WAITING_APPROVAL'
-        };
-      }).filter(p => p.user_id !== null);
-
-      if (payloads.length === 0) {
-        alert("Gagal: NIK karyawan pada site ini belum ditemukan di tabel user portal (initial_users). Pastikan sudah klik 'Sync Akun Portal' di menu HRIS.");
-        setLoading(false);
-        return;
-      }
-
-      const { error: insertErr } = await supabase.from('finance_payroll').insert(payloads);
-      if (insertErr) throw insertErr;
-
-      setShowPayrollSuccessModal(true);
-      setTimeout(() => {
-        setShowPayrollSuccessModal(false);
-        setPayrollStep(0);
-        setParsedAttendance([]);
-        handleNavClick('PAYROLL', 'SUMMARY', 'Ringkasan Data Payroll');
-      }, 3000);
-
+      const { error } = await supabase.from('finance_payroll').delete().eq('id', slip.id);
+      if (error) throw error;
+      setPayrollHistory(prev => prev.filter(p => p.id !== slip.id));
+      setSelectedPayslipIds(prev => prev.filter(id => id !== slip.id));
+      alert('Data payslip berhasil dihapus.');
     } catch (err) {
-      alert("Gagal mengirim payroll ke Finance: " + err.message);
+      alert('Gagal menghapus payslip: ' + err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  // 4B. Hapus Massal Payslip Terpilih
+  const handleBulkDeletePayslips = async () => {
+    if (!user?.can_delete_hrd && user?.role !== 'admin') {
+      alert('Anda tidak memiliki hak hapus data payslip.');
+      return;
+    }
+    if (selectedPayslipIds.length === 0) return;
+    if (!window.confirm(`Hapus PERMANEN ${selectedPayslipIds.length} data payslip yang dicentang?`)) return;
+
+    try {
+      setLoading(true);
+      const { error } = await supabase.from('finance_payroll').delete().in('id', selectedPayslipIds);
+      if (error) throw error;
+      setPayrollHistory(prev => prev.filter(p => !selectedPayslipIds.includes(p.id)));
+      setSelectedPayslipIds([]);
+      alert(`${selectedPayslipIds.length} data payslip berhasil dihapus.`);
+    } catch (err) {
+      alert('Gagal menghapus massal payslip: ' + err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 4C. Simpan / Ubah Password Custom atau Generate Ulang Password per Payslip (Khusus HRD)
+  const handleSaveSlipPassword = async (slip, customPasswordOverride = null) => {
+    if (!user?.can_edit_hrd && user?.role !== 'admin') {
+      alert('Anda tidak memiliki hak mengubah password slip gaji.');
+      return;
+    }
+
+    const usedSet = new Set(
+      payrollHistory
+        .filter(p => p.id !== slip.id && p.access_password)
+        .map(p => String(p.access_password).trim().toLowerCase())
+    );
+
+    const newPwd = customPasswordOverride !== null
+      ? String(customPasswordOverride).trim()
+      : String(editPasswordInput || '').trim();
+
+    if (newPwd.length < 4) {
+      alert('Password minimal harus 4 karakter.');
+      return;
+    }
+    if (usedSet.has(newPwd.toLowerCase())) {
+      alert(`Password "${newPwd}" sudah dipakai oleh slip gaji lain! Gunakan password berbeda agar tidak bentrok.`);
+      return;
+    }
+
+    try {
+      const { error } = await supabase
+        .from('finance_payroll')
+        .update({ access_password: newPwd })
+        .eq('id', slip.id);
+
+      if (error) throw error;
+
+      setPayrollHistory(prev => prev.map(p => p.id === slip.id ? { ...p, access_password: newPwd } : p));
+      setEditingPasswordSlipId(null);
+      setEditPasswordInput('');
+    } catch (err) {
+      alert('Gagal menyimpan password: ' + err.message);
+    }
+  };
+
+  // 4D. Generate Password Otomatis untuk Slip Lama yang Belum Punya Password
+  const handleGenerateMissingPasswords = async () => {
+    const missing = payrollHistory.filter(p => !p.access_password);
+    if (missing.length === 0) return alert('Semua slip gaji sudah memiliki password.');
+    if (!window.confirm(`Generate password unik otomatis untuk ${missing.length} slip gaji yang belum punya password?`)) return;
+
+    setLoading(true);
+    try {
+      const usedSet = new Set(
+        payrollHistory.filter(p => p.access_password).map(p => String(p.access_password).trim().toLowerCase())
+      );
+      const updatedMap = {};
+      for (const slip of missing) {
+        const pwd = generateUniquePayslipPassword(usedSet);
+        const { error } = await supabase.from('finance_payroll').update({ access_password: pwd }).eq('id', slip.id);
+        if (error) throw error;
+        updatedMap[slip.id] = pwd;
+      }
+      setPayrollHistory(prev => prev.map(p => updatedMap[p.id] ? { ...p, access_password: updatedMap[p.id] } : p));
+      alert(`Berhasil membuat password otomatis untuk ${missing.length} slip gaji!`);
+    } catch (err) {
+      alert('Gagal generate password massal: ' + err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 4E. Salin Link Portal atau Salin Pesan Lengkap (Link + Password) Siap Kirim WA
+  const getPublicPayslipUrl = () => `${window.location.origin}/payslip-portal`;
+
+  // Helper: Normalisasi nomor HP Indonesia menjadi format wa.me (628xxxx)
+  const formatWhatsAppNumber = (rawPhone) => {
+    if (!rawPhone) return '';
+    let digits = String(rawPhone).replace(/[^0-9]/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('0')) digits = '62' + digits.slice(1);
+    else if (digits.startsWith('8')) digits = '62' + digits;
+    return digits.length >= 10 ? digits : '';
+  };
+
+  // Buka WhatsApp langsung ke nomor karyawan dengan pesan Link + Password terisi otomatis
+  const handleSendPayslipWA = (rawPhone, message, employeeName) => {
+    const waNumber = formatWhatsAppNumber(rawPhone);
+    if (!waNumber) {
+      alert(`Nomor WhatsApp untuk ${employeeName} belum terdaftar atau formatnya tidak valid.`);
+      return;
+    }
+    const waUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  // 5. Helper: Ambil Info Lengkap Karyawan & Metadata Slip (Mendukung Terdaftar & Belum Terdaftar DB)
+  const getPayslipEmployeeMeta = (slip) => {
+    const customList = safeParseJSON(slip?.custom_details);
+    const savedMeta = customList.find(c => c && c.type === 'meta') || {};
+
+    const nik = String(slip?.initial_users?.nik || savedMeta.employee_nik || '').trim();
+    const fallbackName = String(slip?.initial_users?.name || savedMeta.employee_name || '').trim().toLowerCase();
+    const matchedCand =
+      (nik && nik !== '-'
+        ? candidates.find(c => c.nik_karyawan && String(c.nik_karyawan).trim().toLowerCase() === nik.toLowerCase())
+        : null) ||
+      (fallbackName
+        ? candidates.find(c => c.nama_lengkap && String(c.nama_lengkap).trim().toLowerCase() === fallbackName)
+        : null);
+
+    const isUnregistered = !slip?.user_id || savedMeta.is_unregistered === true;
+
+    return {
+      nik: nik || matchedCand?.nik_karyawan || '-',
+      name: slip?.initial_users?.name || savedMeta.employee_name || matchedCand?.nama_lengkap || 'Karyawan',
+      position: savedMeta.position && savedMeta.position !== '-'
+        ? savedMeta.position
+        : (slip?.initial_users?.position || matchedCand?.posisi_jabatan || '-'),
+      ptkp: savedMeta.ptkp_status && savedMeta.ptkp_status !== '-'
+        ? savedMeta.ptkp_status
+        : (matchedCand?.status_pernikahan || '-'),
+      joinDate: savedMeta.join_date && savedMeta.join_date !== '-'
+        ? savedMeta.join_date
+        : (matchedCand?.tanggal_bergabung ? formatIndoDateText(matchedCand.tanggal_bergabung) : '-'),
+      area: slip?.site_location || slip?.initial_users?.division || matchedCand?.lokasi_penempatan || 'Pusat (HO)',
+      bankName: savedMeta.bank_name || '',
+      bankAccount: savedMeta.bank_account || '',
+      bankHolder: savedMeta.bank_holder || slip?.initial_users?.name || savedMeta.employee_name || matchedCand?.nama_lengkap || '',
+      phone: String(matchedCand?.no_hp || matchedCand?.no_telp || savedMeta.phone || '').trim(),
+      isUnregistered
+    };
+  };
+
+  // 6. Template Kertas Slip Gaji Resmi (100% Dinamis Sesuai Komponen Excel / Hasil Edit)
+  const renderPayslipPaper = (slip, elementId, isBulkRender = false) => {
+    if (!slip) return null;
+    const meta = getPayslipEmployeeMeta(slip);
+    const customList = safeParseJSON(slip.custom_details);
+
+    const formatNum = (val) => {
+      const n = Number(val) || 0;
+      return n === 0 ? '-' : n.toLocaleString('id-ID');
+    };
+
+    // 1. Earning: Basic Salary + hanya komponen earning yang benar-benar ada di Excel / review
+    const uploadedEarnings = customList
+      .filter(c => c && c.type === 'earning' && Number(c.amount) > 0)
+      .map(e => ({ name: e.name, amount: Number(e.amount) }));
+
+    const earnings = [];
+    if (Number(slip.base_salary) > 0 || uploadedEarnings.length === 0) {
+      earnings.push({ name: 'Basic Salary', amount: Number(slip.base_salary) || 0 });
+    }
+    earnings.push(...uploadedEarnings);
+
+    // 2. Deductions: hanya komponen potongan yang ada di Excel / review
+    const deductions = customList
+      .filter(c => c && c.type === 'deduction' && Number(c.amount) > 0)
+      .map(d => ({ name: d.name, amount: Number(d.amount) }));
+
+    // 3. Benefit* Perusahaan: hanya komponen benefit yang ada di Excel / review (tidak masuk THP)
+    const benefits = customList
+      .filter(c => c && c.type === 'benefit' && Number(c.amount) > 0)
+      .map(b => ({ name: b.name, amount: Number(b.amount) }));
+
+    const totalEarning = earnings.reduce((sum, e) => sum + e.amount, 0);
+    const totalDeduction = deductions.reduce((sum, d) => sum + d.amount, 0);
+    const totalBenefit = benefits.reduce((sum, b) => sum + b.amount, 0);
+    const actualNet = Number(slip.net_salary) || Math.max(0, totalEarning - totalDeduction);
+    const maxRows = Math.max(earnings.length, deductions.length, 1);
+
+    return (
+      <div
+        id={elementId}
+        className={`${isBulkRender ? 'w-[718px] max-w-[718px] p-4' : 'w-full max-w-[760px] p-6'} bg-white text-black mx-auto`}
+        style={{ fontFamily: 'Calibri, Arial, Helvetica, sans-serif' }}
+      >
+        {/* BINGKAI LUAR HITAM TEGAS */}
+        <div className="border-[2px] border-black bg-white">
+          {/* HEADER HIJAU LEMBUT + LOGO */}
+          <div className="bg-[#ebf1de] border-b-[2px] border-black px-5 py-3 relative flex items-center justify-center min-h-[82px]">
+            <div className="absolute left-5 top-1/2 -translate-y-1/2 flex flex-col items-center">
+              <img src="/Logo_apps.png" alt="Logo" className="w-12 h-12 object-contain" />
+            </div>
+            <div className="text-center leading-tight">
+              <h1 className="text-[19px] font-bold tracking-wide text-black uppercase">PAY SLIP</h1>
+              <p className="text-[14px] font-normal text-black mt-0.5">PT Satria Wira Sriwijaya</p>
+              <p className="text-[13px] font-bold text-black mt-0.5">{formatPayslipMonthTitle(slip.period_month)}</p>
+            </div>
+          </div>
+
+          {/* KONTEN UTAMA */}
+          <div className="px-4 py-3">
+            {/* DATA IDENTITAS KARYAWAN */}
+            <table className="text-[12px] leading-[1.35] mb-3">
+              <tbody>
+                <tr><td className="w-[165px] py-[1px]">Employee ID</td><td className="px-1.5">:</td><td>{meta.nik}</td></tr>
+                <tr><td className="py-[1px]">Employee Name</td><td className="px-1.5">:</td><td>{meta.name}</td></tr>
+                <tr><td className="py-[1px]">Position</td><td className="px-1.5">:</td><td>{meta.position}</td></tr>
+                <tr><td className="py-[1px]">PTKP Status</td><td className="px-1.5">:</td><td>{meta.ptkp}</td></tr>
+                <tr><td className="py-[1px]">Join Date</td><td className="px-1.5">:</td><td>{meta.joinDate}</td></tr>
+              </tbody>
+            </table>
+
+            {/* TABEL EARNING & DEDUCTIONS (DINAMIS SESUAI EXCEL) */}
+            <table className="w-full border-collapse border-[2px] border-black text-[12px]">
+              <thead>
+                <tr className="bg-[#b8cce4] border-b-[2px] border-black">
+                  <th className="border-r-[1.5px] border-black py-1 px-2 text-center font-bold w-[32%]">Earning</th>
+                  <th className="border-r-[2px] border-black py-1 px-2 text-center font-bold w-[18%]">Amount</th>
+                  <th className="border-r-[1.5px] border-black py-1 px-2 text-center font-bold w-[32%]">Deductions</th>
+                  <th className="py-1 px-2 text-center font-bold w-[18%]">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Array.from({ length: maxRows }).map((_, idx) => {
+                  const ear = earnings[idx];
+                  const ded = deductions[idx];
+                  return (
+                    <tr key={idx} className="leading-[1.35]">
+                      <td className="border-r-[1.5px] border-black px-2 py-[2px]">{ear ? ear.name : ''}</td>
+                      <td className="border-r-[2px] border-black px-2 py-[2px] text-right tabular-nums">
+                        {ear ? formatNum(ear.amount) : ''}
+                      </td>
+                      <td className="border-r-[1.5px] border-black px-2 py-[2px]">{ded ? ded.name : ''}</td>
+                      <td className="px-2 py-[2px] text-right tabular-nums">
+                        {ded ? formatNum(ded.amount) : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
+
+                {/* Ruang kosong kecil penyeimbang sebelum baris Total */}
+                <tr>
+                  <td className="border-r-[1.5px] border-black h-4"></td>
+                  <td className="border-r-[2px] border-black h-4"></td>
+                  <td className="border-r-[1.5px] border-black h-4"></td>
+                  <td className="h-4"></td>
+                </tr>
+
+                {/* BARIS TOTAL EARNING & TOTAL DEDUCTIONS */}
+                <tr className="border-t-[2px] border-black font-bold">
+                  <td className="border-r-[1.5px] border-black px-2 py-1">Total Earning</td>
+                  <td className="border-r-[2px] border-black px-2 py-1 text-right tabular-nums">{totalEarning.toLocaleString('id-ID')}</td>
+                  <td className="border-r-[1.5px] border-black px-2 py-1">Total Deductions</td>
+                  <td className="px-2 py-1 text-right tabular-nums">{totalDeduction.toLocaleString('id-ID')}</td>
+                </tr>
+
+                {/* GARIS GANDA PEMISAH TAKE HOME PAY */}
+                <tr>
+                  <td colSpan="4" className="p-0 h-[3px] bg-white border-t-[1.5px] border-b-[1.5px] border-black"></td>
+                </tr>
+
+                {/* BARIS TAKE HOME PAY */}
+                <tr className="font-bold">
+                  <td className="border-r-[1.5px] border-black px-2 py-1"></td>
+                  <td className="border-r-[2px] border-black px-2 py-1"></td>
+                  <td className="border-r-[1.5px] border-black px-2 py-1">Take Home Pay</td>
+                  <td className="px-2 py-1 text-right tabular-nums">{actualNet.toLocaleString('id-ID')}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* BAGIAN BAWAH: BENEFIT* (HANYA MUNCUL JIKA ADA DI EXCEL) & REKENING TRANSFER */}
+            <div className="flex justify-between items-start gap-6 mt-5">
+              <div className="w-[50%]">
+                {benefits.length > 0 && (
+                  <>
+                    <p className="text-[12px] font-bold underline mb-1">Benefit*</p>
+                    <table className="w-full text-[11px] leading-[1.4] border-collapse">
+                      <tbody>
+                        {benefits.map((b, idx) => (
+                          <tr key={idx}>
+                            <td className="py-[1px] pr-2">{b.name}</td>
+                            <td className="py-[1px] text-right tabular-nums">{formatNum(b.amount)}</td>
+                          </tr>
+                        ))}
+                        <tr className="border-t border-black font-bold">
+                          <td className="pt-1 pr-2">Total Benefit</td>
+                          <td className="pt-1 text-right tabular-nums">{totalBenefit.toLocaleString('id-ID')}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </>
+                )}
+              </div>
+
+              <div className="w-[42%] text-right text-[11px] leading-[1.45]">
+                <p className="font-bold italic underline text-[12px] mb-1">The amount transferred to,</p>
+                <p className="italic">{meta.bankName || '-'}</p>
+                <p className="italic tabular-nums">{meta.bankAccount || '-'}</p>
+                <p className="italic">{meta.bankHolder || meta.name}</p>
+              </div>
+            </div>
+
+            {/* CATATAN KAKI MERAH MIRING */}
+            <div className="mt-5 pb-1 text-[9.5px] italic text-red-600 leading-[1.45]">
+              {benefits.length > 0 && (
+                <p>*These are the benefits you'll get from the company, but not included in your Take Home Pay (THP)</p>
+              )}
+              <p>This Pay Slip is computer generated printout and no signature required</p>
+              <p>Please note that the contents of this statement should be treated with absolute confidential</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // 7. Download 1 Slip Gaji dari Modal Pop-Up
+  const handleDownloadSinglePayslipPDF = async (slip) => {
+    const element = document.getElementById('hrd-official-payslip-print');
+    if (!element) return alert('Area cetak slip gaji tidak ditemukan.');
+    const meta = getPayslipEmployeeMeta(slip);
+    const safeName = meta.name.replace(/[^a-zA-Z0-9]/g, '_');
+    const opt = {
+      margin: 10,
+      filename: `Slip_Gaji_${safeName}_${slip.period_month || 'Periode'}.pdf`,
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true, scrollX: 0, scrollY: 0 },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+    };
+    await html2pdf().set(opt).from(element).save();
+  };
+
+  // 8. Download Beberapa / Semua Payslip Terpilih Menjadi PDF Berbeda Sekaligus ('zip' atau 'direct')
+  const handleBulkDownloadPayslips = async (mode = 'zip') => {
+    const targetSlips = payrollHistory.filter(s => selectedPayslipIds.includes(s.id));
+    if (targetSlips.length === 0) {
+      alert('Pilih minimal 1 karyawan dengan mencentang kotak checkbox terlebih dahulu.');
+      return;
+    }
+
+    if (mode === 'direct' && targetSlips.length > 8) {
+      const ok = window.confirm(
+        `Anda memilih ${targetSlips.length} file PDF untuk diunduh langsung satu per satu.\nBrowser biasanya meminta izin "Allow multiple downloads" atau memblokir jika terlalu banyak.\n\nDisarankan pakai tombol "Download PDF (.ZIP)" agar semua file PDF terpisah terunduh rapi dalam 1 klik.\nTetap lanjutkan unduh langsung?`
+      );
+      if (!ok) return;
+    }
+
+    const zip = mode === 'zip' ? new JSZip() : null;
+    setBulkPdfProgress({ active: true, current: 0, total: targetSlips.length, currentName: 'Menyiapkan dokumen...' });
+
+    try {
+      for (let i = 0; i < targetSlips.length; i++) {
+        const slip = targetSlips[i];
+        const meta = getPayslipEmployeeMeta(slip);
+        const safeName = meta.name.replace(/[^a-zA-Z0-9]/g, '_');
+        const safeNik = meta.nik.replace(/[^a-zA-Z0-9]/g, '_');
+        const safeSite = meta.area.replace(/[^a-zA-Z0-9]/g, '_');
+        const fileName = `Slip_Gaji_${safeName}_${safeNik}_${slip.period_month || 'Periode'}.pdf`;
+
+        setBulkPrintingSlip(slip);
+        setBulkPdfProgress({ active: true, current: i + 1, total: targetSlips.length, currentName: meta.name });
+
+        // Beri jeda agar React selesai render elemen DOM #bulk-payslip-render-target sebelum dipotret
+        await new Promise(resolve => setTimeout(resolve, 420));
+
+        const el = document.getElementById('bulk-payslip-render-target');
+        if (!el) continue;
+
+        const opt = {
+          margin: 10,
+          filename: fileName,
+          image: { type: 'jpeg', quality: 0.96 },
+          html2canvas: { scale: 2, useCORS: true, scrollX: 0, scrollY: 0, windowWidth: 794 },
+          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+        };
+
+        if (mode === 'zip') {
+          const pdfBlob = await html2pdf().set(opt).from(el).outputPdf('blob');
+          // Kelompokkan folder per Site di dalam file ZIP agar HRD makin rapi saat ekstrak
+          zip.folder(safeSite).file(fileName, pdfBlob);
+        } else {
+          await html2pdf().set(opt).from(el).save();
+          await new Promise(resolve => setTimeout(resolve, 350));
+        }
+      }
+
+      if (mode === 'zip') {
+        const zipContent = await zip.generateAsync({ type: 'blob' });
+        const periodTag = payslipHistoryPeriod || 'Semua_Periode';
+        saveAs(zipContent, `Payslip_Karyawan_${periodTag}_${targetSlips.length}_File.zip`);
+      }
+    } catch (err) {
+      alert('Gagal membuat PDF massal: ' + err.message);
+    } finally {
+      setBulkPrintingSlip(null);
+      setBulkPdfProgress({ active: false, current: 0, total: 0, currentName: '' });
     }
   };
 
@@ -2230,17 +3042,17 @@ const AdminDashboard = ({ setAuth }) => {
 
            <div className="my-2 border-t border-slate-800"></div>
 
-           {/* MENU PAYROLL */}
+           {/* MENU PAYSLIP */}
            {(user?.can_access_hris || user?.role === 'admin') && (
              <div className="mt-2">
                <button onClick={() => toggleMenu('payroll')} className="w-full flex items-center justify-between px-4 py-3 rounded-xl hover:bg-slate-800 hover:text-white transition-colors">
-                  <div className="flex items-center gap-3 text-sm font-bold"><FileText size={16} className="text-purple-400"/> Sistem Payroll</div>
+                  <div className="flex items-center gap-3 text-sm font-bold"><FileText size={16} className="text-purple-400"/> Sistem Payslip</div>
                   {expandedMenus.payroll ? <ChevronDown size={16}/> : <ChevronRight size={16}/>}
                </button>
                {expandedMenus.payroll && (
                   <div className="ml-10 mt-1 space-y-1 border-l border-slate-800 pl-3">
-                    <button onClick={() => handleNavClick('PAYROLL', 'PROCESS', 'Proses Payroll Karyawan')} className={`w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold transition-colors mb-1 ${currentView.module === 'PAYROLL' && currentView.filter === 'PROCESS' ? 'bg-purple-600 text-white' : 'hover:bg-slate-800 text-purple-400'}`}>Proses Payroll</button>
-                    <button onClick={() => handleNavClick('PAYROLL', 'SUMMARY', 'Ringkasan Data Payroll')} className={`w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold transition-colors ${currentView.module === 'PAYROLL' && currentView.filter === 'SUMMARY' ? 'bg-purple-600 text-white' : 'hover:bg-slate-800 text-purple-400'}`}>Ringkasan Payroll</button>
+                    <button onClick={() => handleNavClick('PAYSLIP', 'PROCESS', 'Buat & Upload Payslip')} className={`w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold transition-colors mb-1 ${currentView.module === 'PAYSLIP' && currentView.filter === 'PROCESS' ? 'bg-purple-600 text-white' : 'hover:bg-slate-800 text-purple-400'}`}>Upload Payslip</button>
+                    <button onClick={() => handleNavClick('PAYSLIP', 'SUMMARY', 'Riwayat Data Payslip')} className={`w-full text-left px-4 py-2.5 rounded-xl text-xs font-bold transition-colors ${currentView.module === 'PAYSLIP' && currentView.filter === 'SUMMARY' ? 'bg-purple-600 text-white' : 'hover:bg-slate-800 text-purple-400'}`}>Riwayat Payslip</button>
                   </div>
                )}
              </div>
@@ -3288,454 +4100,931 @@ const AdminDashboard = ({ setAuth }) => {
                    })()}
                 </div>
              </div>
-          ) : currentView.module === 'PAYROLL' ? (
+          ) : currentView.module === 'PAYSLIP' ? (
              <div className="animate-fade-in max-w-7xl mx-auto">
                 {currentView.filter === 'PROCESS' && (
-                   <>
-                     {/* STEP 0: UPLOAD MASTER GAJI/TUNJANGAN & TARIK ABSENSI OTOMATIS */}
-                     {payrollStep === 0 && (
-                        <div className="space-y-6 max-w-4xl mx-auto mt-4">
-                           
-                           {/* KARTU 1: UPLOAD KHUSUS GAJI POKOK & TUNJANGAN FLEKSIBEL */}
-                           <div className="bg-white p-6 md:p-8 rounded-[2rem] shadow-sm border border-slate-200">
-                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-100">
-                                 <div>
-                                    <span className="text-[10px] font-black uppercase tracking-widest bg-emerald-100 text-emerald-700 px-2.5 py-1 rounded-md">Master Komponen Gaji</span>
-                                    <h3 className="font-black text-lg text-slate-800 mt-2 flex items-center gap-2">
-                                       <Upload size={18} className="text-emerald-600"/> Upload Data Gaji Pokok & Tunjangan Karyawan
-                                    </h3>
-                                    <p className="text-xs text-slate-500 mt-1">
-                                       Gunakan fitur ini untuk mengupdate Gaji Pokok dan Tunjangan ke dalam data karyawan. Anda bebas menambah kolom tunjangan baru di Excel; hanya kolom yang <b>ada isinya</b> yang akan dimasukkan ke data karyawan.
-                                    </p>
-                                 </div>
-                              </div>
+                   <div className="space-y-6 relative">
 
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-5">
-                                 <button 
-                                    type="button"
-                                    onClick={downloadSalaryTemplate} 
-                                    className="flex items-center justify-center gap-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 py-3.5 px-4 rounded-xl font-bold text-xs transition shadow-sm"
-                                 >
-                                    <Download size={16} className="text-emerald-600"/> 1. Download Template Gaji & Tunjangan (Fleksibel)
-                                 </button>
+                      {/* KARTU 1: ATUR TEMPAT KERJA & PERIODE -> DOWNLOAD TEMPLATE -> UPLOAD PAYSLIP */}
+                      <div className="bg-white p-6 md:p-8 rounded-[2rem] shadow-sm border border-slate-200">
+                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+                            <div>
+                               <span className="text-[10px] font-black uppercase tracking-widest bg-purple-100 text-purple-700 px-2.5 py-1 rounded-md">Sistem Payslip ERP</span>
+                               <h2 className="font-black text-xl md:text-2xl text-slate-800 mt-2 flex items-center gap-2">
+                                  <FileText size={22} className="text-purple-600"/> Generate Template & Upload Payslip
+                               </h2>
+                               <p className="text-xs text-slate-500 mt-1">
+                                  Pilih <b>Tempat Kerja</b> dan <b>Periode Penggajian</b> terlebih dahulu. Template Excel akan otomatis terisi NIK, Nama Karyawan aktif di lokasi tersebut, beserta tanggal periodenya.
+                               </p>
+                            </div>
+                         </div>
 
-                                 <label className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 px-4 rounded-xl font-black text-xs cursor-pointer transition shadow-md">
-                                    <Upload size={16}/> 2. Upload Excel Gaji & Tunjangan (Auto-Update Karyawan)
-                                    <input type="file" className="hidden" accept=".xls, .xlsx" onChange={handleUploadSalaryComponents} disabled={loading} />
-                                 </label>
-                              </div>
-                           </div>
+                         {/* STEP 1: PILIH SITE & PERIODE */}
+                         <div className="bg-purple-50/50 p-5 rounded-2xl border border-purple-100 mt-5">
+                            <h3 className="font-black text-purple-900 text-xs uppercase tracking-widest mb-4 flex items-center gap-2">
+                               <Settings size={15}/> 1. Atur Tempat Kerja & Periode Penggajian
+                            </h3>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                               <div>
+                                  <label className="block text-[10px] font-black text-slate-500 uppercase mb-1.5">Nama Tempat Kerja / Lokasi Site *</label>
+                                  <select
+                                     value={selectedPayslipSite}
+                                     onChange={(e) => setSelectedPayslipSite(e.target.value)}
+                                     className="w-full bg-white border border-slate-200 rounded-xl py-3 px-4 text-sm focus:outline-none focus:border-purple-500 font-bold text-slate-800 shadow-sm"
+                                  >
+                                     <option value="">-- Pilih Tempat Kerja (cth: Head Office) --</option>
+                                     {masterSites.map(site => (
+                                        <option key={site.id} value={site.name}>
+                                           {site.name} ({site.region})
+                                        </option>
+                                     ))}
+                                  </select>
+                               </div>
+                               <div>
+                                  <label className="block text-[10px] font-black text-slate-500 uppercase mb-1.5">Periode Bulan & Tahun Penggajian *</label>
+                                  <input
+                                     type="month"
+                                     value={payslipPeriod}
+                                     onChange={(e) => setPayslipPeriod(e.target.value)}
+                                     className="w-full bg-white border border-slate-200 rounded-xl py-3 px-4 text-sm focus:outline-none focus:border-purple-500 font-bold text-slate-800 shadow-sm"
+                                  />
+                               </div>
+                            </div>
 
-                           {/* KARTU 2: PARAMETER PERHITUNGAN & TARIK DATA DARI REKAP ABSENSI */}
-                           <div className="bg-white p-6 md:p-8 rounded-[2rem] shadow-sm border border-slate-200">
-                              <div className="text-center mb-6">
-                                 <div className="w-16 h-16 bg-purple-100 text-purple-600 rounded-full flex items-center justify-center mx-auto mb-4"><FileText size={32}/></div>
-                                 <h2 className="font-black text-2xl text-slate-800 mb-2">Proses Payroll Otomatis</h2>
-                                 <p className="text-slate-500 text-sm">Tidak perlu upload ulang file absensi. Sistem otomatis mengambil data dari menu <b>Rekap Absensi (Data Upload Absensi)</b> serta komponen gaji dari data karyawan.</p>
-                              </div>
-                              
-                              <div className="bg-purple-50/50 p-6 rounded-2xl border border-purple-100 mb-6">
-                                 <h3 className="font-black text-purple-900 mb-4 text-sm uppercase tracking-widest flex items-center gap-2"><Settings size={16}/> Parameter Perhitungan Payroll</h3>
-                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                                    <div>
-                                       <label className="block text-xs font-bold text-slate-600 uppercase mb-2">Lokasi Cabang/Client</label>
-                                       <select 
-                                          value={selectedPayrollSite} 
-                                          onChange={(e) => {
-                                             const siteVal = e.target.value;
-                                             setSelectedPayrollSite(siteVal);
-                                             if (siteVal && siteTimeConfig[siteVal]) {
-                                                setJamMasukKerja(siteTimeConfig[siteVal].masuk || '08:00');
-                                                setJamKeluarKerja(siteTimeConfig[siteVal].keluar || '17:00');
-                                             }
-                                          }} 
-                                          className="w-full bg-white border border-slate-200 rounded-xl py-2.5 px-4 text-sm focus:outline-none focus:border-purple-500 font-bold text-slate-800"
-                                       >
-                                          <option value="">-- Pilih Lokasi --</option>
-                                          {masterSites.map(site => <option key={site.id} value={site.name}>{site.name}</option>)}
-                                       </select>
-                                    </div>
-                                    <div>
-                                       <label className="block text-xs font-bold text-slate-600 uppercase mb-2">Periode Gaji</label>
-                                       <input type="month" value={payrollPeriod} onChange={(e) => setPayrollPeriod(e.target.value)} className="w-full bg-white border border-slate-200 rounded-xl py-2.5 px-4 text-sm focus:outline-none focus:border-purple-500 font-bold text-slate-800" />
-                                    </div>
-                                    <div>
-                                       <label className="block text-xs font-bold text-slate-600 uppercase mb-2">Total Hari Kerja</label>
-                                       <input type="number" value={totalHariKerjaSebulan} onChange={(e) => setTotalHariKerjaSebulan(e.target.value)} placeholder="Contoh: 22 atau 26" className="w-full bg-white border border-slate-200 rounded-xl py-2.5 px-4 text-sm focus:outline-none focus:border-purple-500 font-black text-blue-700" />
-                                    </div>
-                                 </div>
-                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                    <div>
-                                       <label className="block text-xs font-bold text-slate-600 uppercase mb-2">Jam Masuk (Batas)</label>
-                                       <input type="time" value={jamMasukKerja} onChange={(e) => setJamMasukKerja(e.target.value)} className="w-full bg-white border border-slate-200 rounded-xl py-2.5 px-4 text-sm focus:outline-none focus:border-purple-500 font-bold" />
-                                    </div>
-                                    <div>
-                                       <label className="block text-xs font-bold text-slate-600 uppercase mb-2">Jam Keluar (Batas)</label>
-                                       <input type="time" value={jamKeluarKerja} onChange={(e) => setJamKeluarKerja(e.target.value)} className="w-full bg-white border border-slate-200 rounded-xl py-2.5 px-4 text-sm focus:outline-none focus:border-purple-500 font-bold" />
-                                    </div>
-                                    <div>
-                                       <label className="block text-xs font-bold text-slate-600 uppercase mb-2">Potongan / Telat (Rp)</label>
-                                       <input type="number" value={nominalPotonganTelat} onChange={(e) => setNominalPotonganTelat(e.target.value)} placeholder="0" className="w-full bg-white border border-slate-200 rounded-xl py-2.5 px-4 text-sm focus:outline-none focus:border-red-500 font-black text-red-600" />
-                                    </div>
-                                 </div>
+                            {selectedPayslipSite && (
+                               <div className="mt-4 pt-3 border-t border-purple-200/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="font-bold text-purple-900">
+                                     Karyawan Aktif (INTI) di <b>{selectedPayslipSite}</b>:{' '}
+                                     <span className="bg-white px-2.5 py-0.5 rounded-md border border-purple-200 font-black text-purple-700">
+                                        {candidates.filter(c => c.status === 'INTI' && c.lokasi_penempatan === selectedPayslipSite).length} Orang
+                                     </span>
+                                  </span>
+                                  <span className="text-[11px] font-bold text-slate-500">
+                                     Periode Terpilih: <b className="text-slate-800">{payslipPeriod || '-'}</b>
+                                  </span>
+                               </div>
+                            )}
+                         </div>
 
-                                 {/* Info Ringkas Ketersediaan Data */}
-                                 {selectedPayrollSite && (
-                                    <div className="mt-4 pt-4 border-t border-purple-200/60 flex flex-wrap items-center justify-between gap-2 text-xs">
-                                       <span className="font-bold text-purple-900">
-                                          Karyawan Aktif di Site Ini: <b className="bg-white px-2 py-0.5 rounded border border-purple-200">{candidates.filter(c => c.lokasi_penempatan === selectedPayrollSite && c.status === 'INTI').length} Orang</b>
-                                       </span>
-                                       <span className="font-bold text-teal-700">
-                                          Sumber Absensi: <b>Menu Rekap Absensi ({payrollPeriod})</b>
-                                       </span>
-                                    </div>
-                                 )}
-                              </div>
+                         {/* STEP 2 & 3: DOWNLOAD TEMPLATE & UPLOAD EXCEL */}
+                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-5">
+                            <button
+                               type="button"
+                               onClick={downloadPayslipTemplate}
+                               disabled={!selectedPayslipSite || !payslipPeriod}
+                               className={`flex items-center justify-center gap-2 py-4 px-5 rounded-2xl font-black text-xs transition shadow-sm border ${
+                                  selectedPayslipSite && payslipPeriod
+                                     ? 'bg-slate-900 hover:bg-slate-800 text-amber-400 border-slate-900 cursor-pointer'
+                                     : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                               }`}
+                            >
+                               <Download size={16}/> 2. Download Template Excel Payslip ({selectedPayslipSite || 'Pilih Lokasi'})
+                            </button>
 
-                              <button 
-                                 type="button"
-                                 onClick={handleLoadAttendanceForPayroll}
-                                 disabled={!selectedPayrollSite}
-                                 className={`w-full py-4 rounded-2xl font-black text-sm flex items-center justify-center gap-2 shadow-lg transition-all ${selectedPayrollSite ? 'bg-purple-600 hover:bg-purple-700 text-white cursor-pointer transform hover:-translate-y-0.5' : 'bg-slate-200 text-slate-400 cursor-not-allowed'}`}
-                              >
-                                 <CheckSquare size={18}/> Tarik Data Absensi & Proses Payroll Sekarang
-                              </button>
-                           </div>
-                        </div>
-                     )}
+                            <label className="flex items-center justify-center gap-2 bg-purple-600 hover:bg-purple-700 text-white py-4 px-5 rounded-2xl font-black text-xs cursor-pointer transition shadow-md">
+                               <Upload size={16}/> 3. Upload File Excel Payslip (Cek & Pratinjau)
+                               <input type="file" className="hidden" accept=".xls, .xlsx" onChange={handleUploadPayslipExcel} disabled={loading} />
+                            </label>
+                         </div>
 
-                     {/* STEP 1: VALIDASI REKAP ABSENSI & GAJI POKOK */}
-                     {payrollStep === 1 && (
-                        <div className="bg-white rounded-[2rem] shadow-sm border border-slate-200 overflow-hidden">
-                           <div className="p-6 border-b border-slate-100 bg-purple-50/50 flex flex-col md:flex-row justify-between md:items-center gap-4">
-                              <div>
-                                 <h3 className="font-black text-purple-900 flex items-center gap-2">Step 1: Kalkulasi Kehadiran, Gaji Pokok & Keterlambatan</h3>
-                                 <p className="text-xs text-purple-700 font-bold mt-1">Data diambil dari Rekap Absensi periode <b>{payrollPeriod}</b> ({totalHariKerjaSebulan} hari kerja). Anda dapat menyesuaikan Gaji Pokok & Kehadiran langsung di bawah ini.</p>
-                              </div>
-                              <button onClick={() => setIsEditingPayroll(!isEditingPayroll)} className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1 ${isEditingPayroll ? 'bg-emerald-500 text-white' : 'bg-amber-100 text-amber-700'}`}>
-                                 {isEditingPayroll ? <span className="flex items-center gap-1"><CheckCircle2 size={14}/> Selesai Edit Manual</span> : <span className="flex items-center gap-1"><Edit size={14}/> Sesuaikan Gaji Pokok & Absen</span>}
-                              </button>
-                           </div>
-                           <div className="overflow-x-auto">
-                              <table className="min-w-full text-left text-sm">
-                                 <thead className="bg-slate-50 text-[10px] text-slate-500 uppercase border-b border-slate-200">
-                                    <tr>
-                                       <th className="px-6 py-4 font-black">Karyawan (NIK)</th>
-                                       <th className="px-6 py-4 font-black text-emerald-700">Gaji Pokok Master (Rp)</th>
-                                       <th className="px-6 py-4 font-black text-center">Kehadiran / Sebulan</th>
-                                       <th className="px-6 py-4 font-black text-blue-700">Gaji Prorata (Sesuai Hadir)</th>
-                                       <th className="px-6 py-4 font-black text-red-500">Auto Potongan Telat</th>
-                                    </tr>
-                                 </thead>
-                                 <tbody className="divide-y divide-slate-100">
-                                    {parsedAttendance.map((item, idx) => (
-                                       <tr key={idx} className="hover:bg-slate-50 transition-colors">
-                                          <td className="px-6 py-4">
-                                             <div className="font-bold text-slate-800">{item.nama}</div>
-                                             <div className="text-[10px] text-slate-500 font-medium">NIK: {item.nik} • {item.posisi}</div>
-                                          </td>
-                                          <td className="px-6 py-4">
-                                             {isEditingPayroll ? (
-                                                <input 
-                                                   type="number" 
-                                                   value={item.gaji_pokok_bulanan} 
-                                                   onChange={(e) => handleBaseSalaryChange(item.nik, e.target.value)}
-                                                   className="border border-emerald-300 focus:border-emerald-500 rounded-lg p-1.5 w-36 text-xs font-black text-emerald-700 bg-emerald-50/40 outline-none"
-                                                />
-                                             ) : (
-                                                <span className="font-black text-emerald-700">Rp {Number(item.gaji_pokok_bulanan || 0).toLocaleString()}</span>
-                                             )}
-                                          </td>
-                                          <td className="px-6 py-4 text-center">
-                                             {isEditingPayroll ? (
-                                                <input type="number" value={item.total_hari_kerja} onChange={(e) => {
-                                                   const val = Number(e.target.value);
-                                                   const newData = [...parsedAttendance]; 
-                                                   newData[idx].total_hari_kerja = val;
-                                                   newData[idx].gaji_prorata = Math.round((newData[idx].gaji_pokok_bulanan / (Number(totalHariKerjaSebulan) || 22)) * val);
-                                                   setParsedAttendance(newData);
-                                                }} className="border border-blue-300 w-16 text-center rounded p-1 outline-none text-xs font-bold"/>
-                                             ) : (
-                                                <span className="bg-blue-100 text-blue-800 font-black px-3 py-1.5 rounded-lg text-sm shadow-sm">{item.total_hari_kerja} / {totalHariKerjaSebulan}</span>
-                                             )}
-                                          </td>
-                                          <td className="px-6 py-4 font-black text-blue-700 text-base">
-                                             {isEditingPayroll ? (
-                                                <div className="flex items-center gap-1">
-                                                   <input 
-                                                      type="number" 
-                                                      value={item.gaji_prorata} 
-                                                      onChange={(e) => {
-                                                         const newData = [...parsedAttendance];
-                                                         newData[idx].gaji_prorata = Number(e.target.value);
-                                                         setParsedAttendance(newData);
-                                                      }}
-                                                      className="border border-blue-300 focus:border-blue-500 rounded-lg p-1.5 w-36 text-xs font-black text-blue-700 bg-blue-50/40 outline-none"
-                                                   />
-                                                   <button 
-                                                      type="button"
-                                                      title="Gunakan Gaji Pokok Penuh (Non-Prorata)"
-                                                      onClick={() => {
-                                                         const newData = [...parsedAttendance];
-                                                         newData[idx].gaji_prorata = Number(newData[idx].gaji_pokok_bulanan || 0);
-                                                         setParsedAttendance(newData);
-                                                      }}
-                                                      className="text-[9px] bg-blue-100 hover:bg-blue-200 text-blue-700 px-2 py-1 rounded font-bold"
-                                                   >
-                                                      Full
-                                                   </button>
-                                                </div>
-                                             ) : (
-                                                <span>Rp {Number(item.gaji_prorata || 0).toLocaleString()}</span>
-                                             )}
-                                          </td>
-                                          <td className="px-6 py-4">
-                                             {isEditingPayroll ? (
-                                                <input type="number" value={item.total_potongan_telat} onChange={(e) => { const newData=[...parsedAttendance]; newData[idx].total_potongan_telat=Number(e.target.value); setParsedAttendance(newData); }} className="border border-red-300 focus:border-red-500 rounded p-1.5 w-32 text-xs text-red-600 font-black outline-none bg-red-50"/>
-                                             ) : (
-                                                <span className="text-red-600 font-black bg-red-50 px-3 py-1.5 rounded-lg border border-red-100">-Rp {Number(item.total_potongan_telat || 0).toLocaleString()}</span>
-                                             )}
-                                          </td>
-                                       </tr>
-                                    ))}
-                                 </tbody>
-                              </table>
-                           </div>
-                           <div className="p-6 border-t border-slate-100 flex justify-end gap-3 bg-slate-50">
-                              <button onClick={() => setPayrollStep(0)} className="bg-slate-200 text-slate-700 px-6 py-2.5 rounded-xl font-bold text-xs transition">Kembali</button>
-                              <button onClick={() => { if(isEditingPayroll) { alert("Selesaikan mode edit terlebih dahulu!"); return; } setPayrollStep(2); }} className="bg-purple-600 hover:bg-purple-700 text-white px-6 py-2.5 rounded-xl font-bold text-xs shadow-md flex items-center gap-2 transform hover:-translate-y-0.5 transition">Lanjut Penyesuaian Gaji & Tunjangan <ChevronRight size={16}/></button>
-                           </div>
-                        </div>
-                     )}
-
-                     {/* STEP 2: PENYESUAIAN GAJI POKOK, TUNJANGAN & KOMPONEN GAJI KARYAWAN */}
-                     {payrollStep === 2 && (
-                        <div className="bg-white rounded-[2rem] shadow-sm border border-slate-200 overflow-hidden relative">
-                           <div className="p-6 border-b border-slate-100 bg-slate-900 flex flex-col md:flex-row justify-between md:items-center gap-4 text-white">
-                              <div>
-                                 <h3 className="font-black flex items-center gap-2">Step 2: Penyesuaian Gaji Pokok, Tunjangan & Komponen Gaji</h3>
-                                 <p className="text-xs text-slate-400 mt-1">Komponen gaji dari data karyawan otomatis dimuat. Anda dapat menyesuaikan Gaji Pokok, menambah/mengubah tunjangan, lalu menyimpannya ke data karyawan.</p>
-                              </div>
-                              <div className="flex flex-wrap gap-2">
-                                 <button 
-                                    type="button"
-                                    onClick={() => savePayrollMasterToEmployeeDB(false)} 
-                                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg transition"
-                                 >
-                                    <Save size={14}/> Simpan Gaji & Tunjangan ke Data Karyawan
-                                 </button>
-                                 <button 
-                                    type="button"
-                                    onClick={() => setShowAddComponent(!showAddComponent)} 
-                                    className="bg-purple-600 hover:bg-purple-500 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg transition"
-                                 >
-                                    <PlusCircle size={14}/> Tambah Kolom Komponen
-                                 </button>
-                              </div>
-                           </div>
-
-                           {/* FORM BUAT KOLOM BARU */}
-                           {showAddComponent && (
-                              <div className="bg-slate-800 p-6 border-b border-slate-700 animate-fade-in text-white">
-                                 <form onSubmit={handleAddCustomColumn} className="flex flex-col md:flex-row items-end gap-4 max-w-2xl">
-                                    <div className="flex-1 w-full">
-                                       <label className="block text-[10px] font-bold text-slate-400 uppercase mb-2">Nama Komponen (Cth: Tunjangan Jabatan, Lembur, Kasbon)</label>
-                                       <input type="text" value={newColName} onChange={e => setNewColName(e.target.value)} placeholder="Ketik nama tunjangan/potongan..." required className="w-full bg-slate-900 border border-slate-600 text-white rounded-xl py-2.5 px-4 text-xs outline-none focus:border-purple-500"/>
-                                    </div>
-                                    <div className="flex-1 w-full">
-                                       <label className="block text-[10px] font-bold text-slate-400 uppercase mb-2">Sifat Komponen</label>
-                                       <select value={newColType} onChange={e => setNewColType(e.target.value)} className="w-full bg-slate-900 border border-slate-600 text-white font-bold rounded-xl py-2.5 px-4 text-xs outline-none focus:border-purple-500">
-                                          <option value="addition">Tunjangan / Penambah (+)</option>
-                                          <option value="deduction">Potongan / Pengurang (-)</option>
-                                       </select>
-                                    </div>
-                                    <button type="submit" className="bg-emerald-500 hover:bg-emerald-400 text-slate-900 font-black py-2.5 px-6 rounded-xl text-xs h-[42px] transition shadow-md w-full md:w-auto">Buat Kolom</button>
-                                 </form>
-                              </div>
-                           )}
-
-                           <div className="overflow-x-auto">
-                              <table className="min-w-full text-left text-sm whitespace-nowrap">
-                                 <thead className="bg-slate-50 text-[10px] text-slate-500 uppercase border-b border-slate-200">
-                                    <tr>
-                                       <th className="px-6 py-4 font-black sticky left-0 bg-slate-50 z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">Karyawan</th>
-                                       <th className="px-4 py-4 font-black text-emerald-700 bg-emerald-50/40">Gaji Pokok (Master)</th>
-                                       <th className="px-4 py-4 font-black text-blue-700 bg-blue-50/50">Gaji (Prorata)</th>
-                                       <th className="px-4 py-4 font-black text-red-500 bg-red-50/50">Pot. Telat</th>
-                                       
-                                       {/* Render Kolom Dinamis HRD & Data Karyawan */}
-                                       {payrollColumns.map(col => (
-                                          <th key={col.id} className={`px-4 py-4 font-black ${col.type === 'addition' ? 'text-emerald-600 bg-emerald-50/30' : 'text-rose-600 bg-rose-50/30'}`}>
-                                             <div className="flex items-center justify-between gap-2">
-                                                <span>{col.name} {col.type === 'addition' ? '(+)' : '(-)'}</span>
-                                                <button 
-                                                   type="button" 
-                                                   onClick={() => handleDeletePayrollColumn(col.id, col.name)}
-                                                   className="text-slate-400 hover:text-red-500 transition"
-                                                   title="Hapus Kolom"
-                                                >
-                                                   <X size={12}/>
-                                                </button>
-                                             </div>
-                                          </th>
-                                       ))}
-
-                                       <th className="px-6 py-4 font-black bg-purple-100 text-purple-900 text-right">TOTAL TERIMA (THP)</th>
-                                    </tr>
-                                 </thead>
-                                 <tbody className="divide-y divide-slate-100">
-                                    {parsedAttendance.map((item, idx) => (
-                                       <tr key={idx} className="hover:bg-slate-50 transition-colors group">
-                                          <td className="px-6 py-4 sticky left-0 bg-white group-hover:bg-slate-50 z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]">
-                                             <div className="font-black text-slate-800">{item.nama}</div>
-                                             <div className="text-[10px] text-slate-400 mt-0.5">NIK: {item.nik} ({item.total_hari_kerja}/{totalHariKerjaSebulan} hr)</div>
-                                          </td>
-
-                                          {/* Input Penyesuaian Gaji Pokok Master */}
-                                          <td className="px-4 py-4 bg-emerald-50/10">
-                                             <div className="relative">
-                                                <span className="absolute left-3 top-2.5 text-xs font-bold text-slate-400">Rp</span>
-                                                <input 
-                                                   type="number" 
-                                                   value={item.gaji_pokok_bulanan || ''} 
-                                                   onChange={(e) => handleBaseSalaryChange(item.nik, e.target.value)}
-                                                   className="pl-8 pr-3 py-2 w-36 border border-emerald-200 focus:border-emerald-500 rounded-xl text-xs font-black text-emerald-800 bg-white outline-none"
-                                                   placeholder="0"
-                                                />
-                                             </div>
-                                          </td>
-
-                                          {/* Input Penyesuaian Gaji Prorata */}
-                                          <td className="px-4 py-4 font-bold text-slate-700 bg-blue-50/10">
-                                             <div className="relative">
-                                                <span className="absolute left-3 top-2.5 text-xs font-bold text-slate-400">Rp</span>
-                                                <input 
-                                                   type="number" 
-                                                   value={item.gaji_prorata || ''} 
-                                                   onChange={(e) => {
-                                                      const updated = [...parsedAttendance];
-                                                      updated[idx].gaji_prorata = Number(e.target.value);
-                                                      setParsedAttendance(updated);
-                                                   }}
-                                                   className="pl-8 pr-3 py-2 w-36 border border-blue-200 focus:border-blue-500 rounded-xl text-xs font-bold text-blue-700 bg-white outline-none"
-                                                   placeholder="0"
-                                                />
-                                             </div>
-                                          </td>
-
-                                          <td className="px-4 py-4 font-bold text-red-500 bg-red-50/10">- Rp {Number(item.total_potongan_telat || 0).toLocaleString()}</td>
-                                          
-                                          {/* Render Input untuk setiap Kolom Dinamis */}
-                                          {payrollColumns.map(col => (
-                                             <td key={col.id} className="px-4 py-4 align-middle">
-                                                <div className="relative">
-                                                   <span className="absolute left-3 top-2.5 text-xs font-bold text-slate-400">Rp</span>
-                                                   <input 
-                                                      type="number" 
-                                                      value={item.custom_values[col.id] || ''} 
-                                                      onChange={(e) => handleCustomValueChange(item.nik, col.id, e.target.value)}
-                                                      className={`pl-8 pr-3 py-2 w-36 border rounded-xl text-xs font-bold outline-none transition-colors ${col.type === 'addition' ? 'border-emerald-200 focus:border-emerald-500 text-emerald-700 bg-emerald-50/30' : 'border-rose-200 focus:border-rose-500 text-rose-700 bg-rose-50/30'}`}
-                                                      placeholder="0"
-                                                   />
-                                                </div>
-                                             </td>
-                                          ))}
-
-                                          <td className="px-6 py-4 font-black text-lg text-purple-900 bg-purple-50/50 text-right border-l border-purple-100">
-                                             Rp {hitungTHP(item).toLocaleString()}
-                                          </td>
-                                       </tr>
-                                    ))}
-                                 </tbody>
-                              </table>
-                           </div>
-                           <div className="p-6 border-t border-slate-100 flex flex-col sm:flex-row justify-between items-center gap-3 bg-slate-50">
-                              <span className="text-[11px] font-bold text-slate-500">
-                                 *Komponen dengan nominal Rp 0 / kosong tidak akan ditambahkan ke dalam data karyawan.
-                              </span>
-                              <div className="flex gap-3 w-full sm:w-auto justify-end">
-                                 <button onClick={() => setPayrollStep(1)} className="bg-slate-200 text-slate-700 px-6 py-2.5 rounded-xl font-bold text-xs"><ArrowLeft size={14} className="inline mr-1"/> Kembali</button>
-                                 <button onClick={submitToFinance} className="bg-purple-600 hover:bg-purple-700 text-white px-8 py-2.5 rounded-xl font-black text-sm shadow-lg flex items-center gap-2 transform hover:-translate-y-0.5 transition"><Save size={16}/> Simpan & Kirim THP ke Finance</button>
-                              </div>
-                           </div>
-
-                           {/* MODAL SUCCESS ANIMASI */}
-                           {showPayrollSuccessModal && (
-                              <div className="absolute inset-0 z-50 bg-white/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-fade-in">
-                                 <div className="w-28 h-28 bg-emerald-100 rounded-full flex items-center justify-center mb-6 animate-bounce shadow-xl"><CheckCircle2 size={56} className="text-emerald-500" /></div>
-                                 <h2 className="text-3xl font-black text-slate-900 mb-2">Sukses Terkirim!</h2>
-                                 <p className="text-slate-600 font-bold max-w-md bg-white p-4 rounded-xl border border-slate-200 shadow-sm">Data Gaji & Tunjangan karyawan telah diperbarui dan Tagihan Payroll cabang {selectedPayrollSite} telah dikirim ke Dashboard Finance.</p>
-                              </div>
-                           )}
-                        </div>
-                     )}
-
-                     {/* TOMBOL BANTUAN INTERAKTIF DI BAWAH STEP 1 & 2 */}
-                     {(payrollStep === 1 || payrollStep === 2) && (
-                        <div className="mt-4 text-center animate-fade-in-up">
-                           <button onClick={() => setShowPayrollInfoModal(true)} className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-full text-xs font-bold shadow-lg transition-all transform hover:scale-105">
-                              <span className="w-5 h-5 bg-purple-500 rounded-full text-white flex items-center justify-center font-black">?</span>
-                              Bagaimana Sistem Menghitung Gaji Ini?
-                           </button>
-                        </div>
-                     )}
-                   </>
-                )}
-
-                {/* HALAMAN RINGKASAN PAYROLL (RIWAYAT HRD) */}
-                {currentView.filter === 'SUMMARY' && (
-                   <div className="bg-white rounded-[2rem] shadow-sm border border-slate-200 overflow-hidden animate-fade-in">
-                      <div className="p-6 border-b border-slate-100 bg-purple-50 flex items-center gap-3">
-                         <div className="bg-purple-200 text-purple-700 p-2 rounded-xl"><Archive size={20}/></div>
-                         <div>
-                            <h3 className="font-black text-purple-900 text-lg">Ringkasan Riwayat Payroll</h3>
-                            <p className="text-xs text-purple-700 font-bold mt-0.5">Pantau status tagihan slip gaji karyawan yang sudah dikirim ke Finance.</p>
+                         <div className="mt-4 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-[11px] text-slate-600 space-y-1">
+                            <p className="font-bold text-slate-700 flex items-center gap-1.5"><Info size={14} className="text-blue-500"/> Panduan Pengisian Excel Payslip:</p>
+                            <p>• Sistem melakukan <b>crosscheck otomatis NIK & Nama</b>: cukup isi salah satu (NIK atau Nama Lengkap sesuai database), data akun & NIK resmi akan otomatis terhubung.</p>
+                            <p>• Anda bebas menambah kolom tunjangan baru (otomatis penambah) atau kolom berawalan <b>(-)</b> / kata <b>Potongan</b> (otomatis pengurang).</p>
+                            <p>• Kolom yang dikosongkan atau bernilai 0 tidak akan muncul sebagai baris kosong di Slip Gaji karyawan.</p>
                          </div>
                       </div>
 
-                      <div className="overflow-x-auto">
-                        <table className="min-w-full text-left text-sm whitespace-nowrap">
-                           <thead className="bg-slate-50 text-[10px] text-slate-500 uppercase border-b border-slate-200">
-                              <tr>
-                                 <th className="px-6 py-4 font-black">Periode</th>
-                                 <th className="px-6 py-4 font-black">Karyawan & Penempatan</th>
-                                 <th className="px-6 py-4 font-black text-right">Total Netto (THP)</th>
-                                 <th className="px-6 py-4 font-black text-center">Status Pembayaran</th>
-                              </tr>
-                           </thead>
-                           <tbody className="divide-y divide-slate-100">
-                              {payrollHistory.length === 0 ? (
-                                 <tr><td colSpan="4" className="px-6 py-12 text-center text-slate-400 font-bold text-xs"><RefreshCw size={32} className="mx-auto mb-2 text-slate-200"/>Belum ada riwayat pengiriman payroll.</td></tr>
-                              ) : (
-                                 payrollHistory.map(slip => (
-                                    <tr key={slip.id} className="hover:bg-slate-50 transition-colors">
-                                       <td className="px-6 py-4 font-black text-slate-800">{slip.period_month}</td>
-                                       <td className="px-6 py-4">
-                                          <div className="font-bold text-slate-800">{slip.initial_users?.name || 'Karyawan'}</div>
-                                          <div className="text-[10px] text-slate-500 font-medium">NIK: {slip.initial_users?.nik} • {slip.site_location || '-'}</div>
-                                       </td>
-                                       <td className="px-6 py-4 text-right font-black text-emerald-600">Rp {Number(slip.net_salary).toLocaleString('id-ID')}</td>
-                                       <td className="px-6 py-4 text-center">
-                                          <span className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest shadow-sm 
-                                             ${slip.status === 'DRAFT' ? 'bg-amber-100 text-amber-700' : 
-                                               slip.status === 'WAITING_APPROVAL' ? 'bg-orange-100 text-orange-700 animate-pulse border border-orange-200' : 
-                                               slip.status === 'PENDING_PAYROLL' ? 'bg-rose-100 text-rose-700' : 
-                                               slip.status === 'PARTIALLY_PAID' ? 'bg-cyan-100 text-cyan-700' : 
-                                               slip.status === 'PAID' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>
-                                             {slip.status === 'PENDING_PAYROLL' ? 'TERTUNDA / KAS KURANG' : 
-                                              slip.status === 'WAITING_APPROVAL' ? 'MENUNGGU FINANCE' : 
-                                              slip.status === 'PARTIALLY_PAID' ? 'DICICIL (SPLIT)' :
-                                              slip.status === 'PAID' ? 'LUNAS TERBAYAR' : slip.status.replace('_', ' ')}
-                                          </span>
-                                       </td>
-                                    </tr>
-                                 ))
-                              )}
-                           </tbody>
-                        </table>
-                      </div>
+                      {/* KARTU 2: TABEL PRATINJAU & VALIDASI PAYSLIP SEBELUM SIMPAN */}
+                      {payslipPreviewData.length > 0 && (
+                         <div className="bg-white rounded-[2rem] shadow-sm border border-slate-200 overflow-hidden animate-fade-in">
+                            <div className="p-6 border-b border-slate-100 bg-slate-900 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                               <div>
+                                  <h3 className="font-black text-base flex items-center gap-2">
+                                     <CheckCircle2 size={18} className="text-emerald-400"/> Pratinjau & Validasi Data Payslip
+                                  </h3>
+                                  <p className="text-xs text-slate-400 mt-1">
+                                     File: <b className="text-white">{payslipPreviewFileName}</b> • Total {payslipPreviewData.length} baris ({payslipPreviewData.filter(r => r.isValid).length} Valid, {payslipPreviewData.filter(r => !r.isValid).length} Error)
+                                  </p>
+                               </div>
+                               <button
+                                  type="button"
+                                  onClick={() => { setPayslipPreviewData([]); setPayslipPreviewFileName(''); }}
+                                  className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 w-fit"
+                               >
+                                  <X size={14}/> Batalkan / Reset
+                               </button>
+                            </div>
+
+                            {/* TOOLBAR TERBITKAN PAYSLIP + PENGUNCI KONFIRMASI DATA BELUM TERDAFTAR */}
+                            {(() => {
+                               const validCount = payslipPreviewData.filter(r => r.isValid).length;
+                               const unconfirmedList = payslipPreviewData.filter(r => r.isValid && r.isUnregistered && !r.isConfirmed);
+                               const hasUnconfirmed = unconfirmedList.length > 0;
+
+                               return (
+                                  <>
+                                     {hasUnconfirmed && (
+                                        <div className="p-4 md:px-6 bg-amber-50 border-b-2 border-amber-300 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                                           <div className="flex items-start gap-3">
+                                              <div className="p-2 bg-amber-200 text-amber-900 rounded-xl shrink-0 mt-0.5">
+                                                 <AlertCircle size={18}/>
+                                              </div>
+                                              <div>
+                                                 <h4 className="font-black text-amber-950 text-xs uppercase tracking-wider">
+                                                    Attention: {unconfirmedList.length} Karyawan Tidak Ditemukan di Database!
+                                                 </h4>
+                                                 <p className="text-[11px] font-semibold text-amber-900 mt-0.5">
+                                                    Periksa apakah ada salah ketik (klik <b>Edit & Cek Ulang</b> di baris kuning), atau centang <b>Konfirmasi Lanjut</b> jika memang tetap ingin dibuatkan slip gajinya. Tombol Terbitkan terkunci sampai semua baris kuning dikonfirmasi.
+                                                 </p>
+                                              </div>
+                                           </div>
+                                           <button
+                                              type="button"
+                                              onClick={handleConfirmAllUnregistered}
+                                              className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2.5 rounded-xl font-black text-xs shadow-sm transition shrink-0"
+                                           >
+                                              Konfirmasi Semua ({unconfirmedList.length}) & Lanjutkan
+                                           </button>
+                                        </div>
+                                     )}
+
+                                     <div className="p-4 md:p-5 bg-slate-50 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                                           <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-2 rounded-xl font-black">
+                                              <CheckCircle2 size={14}/> <span>Kewenangan Penuh HRD</span>
+                                           </span>
+                                           <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-200 px-3 py-2 rounded-xl font-bold">
+                                              <KeyRound size={14}/> <span>Password Unik Otomatis per Slip</span>
+                                           </span>
+                                        </div>
+
+                                        <button
+                                           type="button"
+                                           onClick={handleSavePayslipsToDB}
+                                           disabled={loading || isSavingPayslip || validCount === 0}
+                                           className={`px-6 py-3 rounded-xl font-black text-xs shadow-md flex items-center justify-center gap-2 transition shrink-0 ${
+                                              hasUnconfirmed
+                                                 ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                                                 : 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white'
+                                           }`}
+                                        >
+                                           <Save size={16}/>
+                                           <span>
+                                              {isSavingPayslip
+                                                 ? 'Menyimpan...'
+                                                 : hasUnconfirmed
+                                                 ? `Terkunci: Konfirmasi ${unconfirmedList.length} Data Dulu`
+                                                 : `Terbitkan Payslip (${validCount} Data)`}
+                                           </span>
+                                        </button>
+                                     </div>
+                                  </>
+                               );
+                            })()}
+
+                            {/* TABEL PRATINJAU */}
+                            <div className="overflow-x-auto max-h-[520px] custom-scrollbar">
+                               <table className="min-w-full text-left text-xs whitespace-nowrap">
+                                  <thead className="bg-slate-100 sticky top-0 z-10 text-[10px] text-slate-500 uppercase border-b border-slate-200">
+                                     <tr>
+                                        <th className="px-4 py-3 font-black">Status & Konfirmasi</th>
+                                        <th className="px-4 py-3 font-black">Karyawan & NIK</th>
+                                        <th className="px-4 py-3 font-black text-center">Periode</th>
+                                        <th className="px-4 py-3 font-black text-right">Basic Salary</th>
+                                        <th className="px-4 py-3 font-black">Rincian Komponen</th>
+                                        <th className="px-4 py-3 font-black text-right bg-slate-200/60 text-slate-900">Take Home Pay</th>
+                                     </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                     {payslipPreviewData.map((item, idx) => {
+                                        const isEditingThis = editingPreviewIdx === idx;
+                                        return (
+                                           <tr
+                                              key={idx}
+                                              className={
+                                                 !item.isValid
+                                                    ? 'bg-rose-50/80'
+                                                    : item.isUnregistered
+                                                    ? (item.isConfirmed ? 'bg-amber-50/50 border-l-4 border-l-amber-400' : 'bg-amber-100/70 border-l-4 border-l-amber-600')
+                                                    : item.existing_id
+                                                    ? 'bg-blue-50/30'
+                                                    : 'hover:bg-slate-50'
+                                              }
+                                           >
+                                              <td className="px-4 py-3 align-top">
+                                                 {!item.isValid ? (
+                                                    <div className="space-y-1">
+                                                       <span className="inline-flex items-center gap-1 bg-rose-100 text-rose-700 border border-rose-200 px-2 py-0.5 rounded font-black text-[10px]">
+                                                          <AlertCircle size={12}/> <span>ERROR (Baris {item.rowNumber})</span>
+                                                       </span>
+                                                       {item.errors.map((err, eIdx) => (
+                                                          <p key={eIdx} className="text-[10px] font-bold text-rose-600 whitespace-normal max-w-[240px]">• {err}</p>
+                                                       ))}
+                                                    </div>
+                                                 ) : item.isUnregistered ? (
+                                                    <div className="space-y-2">
+                                                       <span className="inline-flex items-center gap-1 bg-amber-200 text-amber-950 border border-amber-400 px-2 py-0.5 rounded font-black text-[10px]">
+                                                          <AlertCircle size={12}/> <span>ATTENTION: TIDAK ADA DI DB</span>
+                                                       </span>
+                                                       {item.warnings.map((w, wIdx) => (
+                                                          <p key={wIdx} className="text-[10px] font-bold text-amber-900 whitespace-normal max-w-[240px]">⚠ {w}</p>
+                                                       ))}
+                                                       <div className="flex flex-wrap items-center gap-2 pt-1">
+                                                          <label className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-black cursor-pointer transition ${item.isConfirmed ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-amber-900 border-amber-400 hover:bg-amber-50'}`}>
+                                                             <input
+                                                                type="checkbox"
+                                                                checked={item.isConfirmed}
+                                                                onChange={() => toggleConfirmUnregisteredRow(idx)}
+                                                                className="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
+                                                             />
+                                                             <span>{item.isConfirmed ? 'Terkonfirmasi Lanjut' : 'Konfirmasi Lanjut'}</span>
+                                                          </label>
+                                                          {!isEditingThis && (
+                                                             <button
+                                                                type="button"
+                                                                onClick={() => { setEditingPreviewIdx(idx); setEditPreviewForm({ nik: item.nik || '', name: item.officialName || '' }); }}
+                                                                className="inline-flex items-center gap-1 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-2 py-1 rounded-lg text-[10px] font-black transition"
+                                                             >
+                                                                <Edit size={11}/> <span>Edit & Cek Ulang</span>
+                                                             </button>
+                                                          )}
+                                                       </div>
+                                                    </div>
+                                                 ) : (
+                                                    <div className="space-y-1">
+                                                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-black text-[10px] border ${item.existing_id ? 'bg-blue-100 text-blue-800 border-blue-300' : 'bg-emerald-100 text-emerald-700 border-emerald-200'}`}>
+                                                          <CheckCircle2 size={12}/> <span>{item.existing_id ? 'PERBARUI DATA LAMA' : 'SIAP TERBIT'}</span>
+                                                       </span>
+                                                       {item.warnings.map((w, wIdx) => (
+                                                          <p key={wIdx} className="text-[10px] font-bold text-amber-700 whitespace-normal max-w-[240px]">⚠ {w}</p>
+                                                       ))}
+                                                    </div>
+                                                 )}
+                                              </td>
+
+                                              <td className="px-4 py-3 align-top">
+                                                 {isEditingThis ? (
+                                                    <div className="space-y-1.5 bg-white p-2.5 rounded-xl border-2 border-blue-400 shadow-sm w-56">
+                                                       <input
+                                                          type="text"
+                                                          value={editPreviewForm.name}
+                                                          onChange={(e) => setEditPreviewForm(p => ({ ...p, name: e.target.value }))}
+                                                          placeholder="Nama Lengkap..."
+                                                          className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500"
+                                                       />
+                                                       <input
+                                                          type="text"
+                                                          value={editPreviewForm.nik}
+                                                          onChange={(e) => setEditPreviewForm(p => ({ ...p, nik: e.target.value }))}
+                                                          placeholder="NIK Karyawan..."
+                                                          className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500"
+                                                       />
+                                                       <div className="flex justify-end gap-1.5 pt-1">
+                                                          <button type="button" onClick={() => setEditingPreviewIdx(null)} className="px-2 py-1 text-[10px] font-bold bg-slate-100 text-slate-600 rounded-md">Batal</button>
+                                                          <button type="button" onClick={() => handleSaveInlinePreviewEdit(idx)} className="px-2.5 py-1 text-[10px] font-black bg-blue-600 text-white rounded-md">Cek Ulang</button>
+                                                       </div>
+                                                    </div>
+                                                 ) : (
+                                                    <>
+                                                       <div className="font-black text-slate-800">{item.officialName}</div>
+                                                       <div className="text-[10px] font-bold text-blue-600">NIK: {item.nik || '-'}</div>
+                                                       <div className="text-[10px] text-slate-400">{item.site_location}</div>
+                                                    </>
+                                                 )}
+                                              </td>
+
+                                              <td className="px-4 py-3 text-center align-top">
+                                                 <span className="bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-lg font-black text-slate-800">
+                                                    {item.period_month || 'INVALID'}
+                                                 </span>
+                                              </td>
+
+                                              <td className="px-4 py-3 text-right align-top font-bold text-slate-800 tabular-nums">
+                                                 Rp {item.base_salary.toLocaleString('id-ID')}
+                                              </td>
+
+                                              <td className="px-4 py-3 align-top">
+                                                 <div className="space-y-2">
+                                                    {item.custom_details.filter(c => c.type !== 'meta').length === 0 ? (
+                                                       <span className="text-slate-400 italic text-[10px] block">Belum ada komponen tambahan</span>
+                                                    ) : (
+                                                       <div className="flex flex-wrap gap-1 max-w-[310px]">
+                                                          {item.custom_details.filter(c => c.type !== 'meta').map((c, cIdx) => (
+                                                             <span key={cIdx} className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                                                c.type === 'deduction'
+                                                                   ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                                   : c.type === 'benefit'
+                                                                   ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                                   : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                             }`}>
+                                                                {c.name}: {c.type === 'deduction' ? '-' : c.type === 'benefit' ? '(Benefit) ' : '+'}Rp {Number(c.amount || 0).toLocaleString('id-ID')}
+                                                             </span>
+                                                          ))}
+                                                       </div>
+                                                    )}
+                                                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                                       <button
+                                                          type="button"
+                                                          onClick={() => openPayslipComponentEditor(idx)}
+                                                          className="inline-flex items-center gap-1 bg-slate-900 hover:bg-slate-800 text-amber-400 px-2.5 py-1 rounded-lg text-[10px] font-black transition shadow-xs"
+                                                       >
+                                                          <Edit size={11}/> <span>Edit / Tambah Komponen</span>
+                                                       </button>
+                                                       <button
+                                                          type="button"
+                                                          onClick={() => setSelectedPayslipView({
+                                                             ...item,
+                                                             initial_users: { name: item.officialName, nik: item.nik }
+                                                          })}
+                                                          className="inline-flex items-center gap-1 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg text-[10px] font-black transition"
+                                                          title="Pratinjau tampilan PDF sebelum diterbitkan"
+                                                       >
+                                                          <Eye size={11}/> <span>Cek Slip</span>
+                                                       </button>
+                                                    </div>
+                                                 </div>
+                                              </td>
+
+                                              <td className="px-4 py-3 text-right align-top font-black text-sm text-slate-900 bg-slate-50 tabular-nums">
+                                                 <div>Rp {item.net_salary.toLocaleString('id-ID')}</div>
+                                                 {Number(item.total_benefit || 0) > 0 && (
+                                                    <div className="text-[10px] font-bold text-indigo-600 mt-0.5">
+                                                       Benefit: Rp {Number(item.total_benefit).toLocaleString('id-ID')}
+                                                    </div>
+                                                 )}
+                                              </td>
+                                           </tr>
+                                        );
+                                     })}
+                                  </tbody>
+                               </table>
+                            </div>
+                         </div>
+                      )}
+
+                      {/* MODAL SUKSES TERBIT PAYSLIP */}
+                      {showPayslipSuccessModal && (
+                         <div className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+                            <div className="bg-white rounded-[2rem] p-8 max-w-md w-full text-center shadow-2xl">
+                               <div className="w-20 h-20 bg-emerald-100 rounded-full flex items-center justify-center mx-auto mb-5 animate-bounce">
+                                  <CheckCircle2 size={44} className="text-emerald-600"/>
+                               </div>
+                               <h3 className="text-2xl font-black text-slate-900 mb-2">Payslip Berhasil Disimpan!</h3>
+                               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs font-bold text-slate-700 space-y-1.5">
+                                  <p className="text-emerald-600">• Payslip Baru Dibuat: {payslipSaveSummary.inserted} data</p>
+                                  <p className="text-blue-600">• Payslip Diperbarui (Anti-Ganda): {payslipSaveSummary.updated} data</p>
+                                  {payslipSaveSummary.skipped > 0 && (
+                                     <p className="text-amber-600">• Dilewati (Sudah Ada): {payslipSaveSummary.skipped} data</p>
+                                  )}
+                               </div>
+                            </div>
+                         </div>
+                      )}
                    </div>
                 )}
+
+                {/* HALAMAN RIWAYAT PAYSLIP (ENTERPRISE UI - GROUPED PER SITE + DROPDOWN + BULK PDF) */}
+                {currentView.filter === 'SUMMARY' && (() => {
+                   const filteredSlips = payrollHistory.filter(slip => {
+                      const meta = getPayslipEmployeeMeta(slip);
+                      const q = payslipHistorySearch.toLowerCase();
+                      const matchSearch = !q ||
+                         meta.name.toLowerCase().includes(q) ||
+                         meta.nik.toLowerCase().includes(q);
+                      const matchPeriod = !payslipHistoryPeriod || slip.period_month === payslipHistoryPeriod;
+                      const matchSite = !payslipHistorySite || (slip.site_location || 'Tanpa Site') === payslipHistorySite;
+                      return matchSearch && matchPeriod && matchSite;
+                   });
+
+                   // Kelompokkan per Periode + Site agar bulan berbeda tidak tercampur
+                   const groupedSlipsBySite = filteredSlips.reduce((acc, slip) => {
+                      const siteLabel = slip.site_location || 'Tanpa Site / Lainnya';
+                      const periodLabel = slip.period_month || 'Tanpa Periode';
+                      const groupKey = `${periodLabel}|||${siteLabel}`;
+                      if (!acc[groupKey]) {
+                         acc[groupKey] = { period: periodLabel, site: siteLabel, slips: [] };
+                      }
+                      acc[groupKey].slips.push(slip);
+                      return acc;
+                   }, {});
+
+                   const groupKeys = Object.keys(groupedSlipsBySite).sort((a, b) => b.localeCompare(a));
+                   const grandTotalTHP = filteredSlips.reduce((sum, s) => sum + Number(s.net_salary || 0), 0);
+                   const allFilteredIds = filteredSlips.map(s => s.id);
+                   const isAllFilteredChecked = allFilteredIds.length > 0 && allFilteredIds.every(id => selectedPayslipIds.includes(id));
+                   const hasActiveFilter = !!(payslipHistorySearch || payslipHistoryPeriod || payslipHistorySite);
+
+                   const formatPeriodBadge = (ym) => {
+                      if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || 'Tanpa Periode';
+                      const [y, m] = ym.split('-');
+                      const bulan = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+                      return `${bulan[Number(m) - 1] || m} ${y}`;
+                   };
+
+                   const toggleAllFiltered = () => {
+                      if (isAllFilteredChecked) setSelectedPayslipIds([]);
+                      else setSelectedPayslipIds(allFilteredIds);
+                   };
+
+                   const toggleSiteCheck = (siteSlips) => {
+                      const idsInSite = siteSlips.map(s => s.id);
+                      const allChecked = idsInSite.every(id => selectedPayslipIds.includes(id));
+                      if (allChecked) {
+                         setSelectedPayslipIds(prev => prev.filter(id => !idsInSite.includes(id)));
+                      } else {
+                         setSelectedPayslipIds(prev => [...new Set([...prev, ...idsInSite])]);
+                      }
+                   };
+
+                   const toggleSingleSlipCheck = (slipId) => {
+                      setSelectedPayslipIds(prev =>
+                         prev.includes(slipId) ? prev.filter(id => id !== slipId) : [...prev, slipId]
+                      );
+                   };
+
+                   const handleExpandCollapseAll = (expand) => {
+                      const nextState = {};
+                      groupKeys.forEach(k => { nextState[k] = expand; });
+                      setExpandedPayslipSites(nextState);
+                   };
+
+                   return (
+                      <div className="space-y-5 animate-fade-in">
+
+                         {/* 1. EXECUTIVE HEADER & LIVE SUMMARY KPI */}
+                         <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-slate-800 rounded-3xl p-6 md:p-7 text-white shadow-lg border border-slate-800 relative overflow-hidden">
+                            <div className="absolute -right-10 -top-10 w-56 h-56 bg-amber-500/10 blur-3xl rounded-full pointer-events-none"></div>
+                            <div className="relative z-10 flex flex-col xl:flex-row xl:items-center justify-between gap-6">
+                               <div className="flex items-start gap-4">
+                                  <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/30 text-amber-400 flex items-center justify-center shrink-0">
+                                     <Archive size={22}/>
+                                  </div>
+                                  <div>
+                                     <span className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-400 block">Payslip Archive & Distribution</span>
+                                     <h3 className="font-black text-xl md:text-2xl tracking-tight text-white mt-0.5">Ringkasan & Riwayat Payslip</h3>
+                                     <p className="text-xs text-slate-400 font-medium mt-1 max-w-xl">
+                                        Kelola arsip slip gaji terbit per lokasi penempatan, tinjau rincian slip karyawan, dan unduh dokumen PDF secara satuan maupun massal.
+                                     </p>
+                                     <div className="flex flex-wrap items-center gap-2 mt-3.5">
+                                        <button
+                                           type="button"
+                                           onClick={() => handleCopyText(getPublicPayslipUrl(), `Link Portal Slip Gaji berhasil disalin!\n\n${getPublicPayslipUrl()}\n\nBagikan link ini kepada karyawan beserta Password masing-masing slip.`)}
+                                           className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 px-4 py-2 rounded-xl text-xs font-black shadow-md transition-all"
+                                        >
+                                           <Link2 size={14}/> <span>Salin Link Portal Slip Gaji</span>
+                                        </button>
+                                        {payrollHistory.some(p => !p.access_password) && (
+                                           <button
+                                              type="button"
+                                              onClick={handleGenerateMissingPasswords}
+                                              className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3.5 py-2 rounded-xl text-xs font-bold transition-all"
+                                           >
+                                              <KeyRound size={14}/> <span>Generate Password Slip Lama</span>
+                                           </button>
+                                        )}
+                                     </div>
+                                  </div>
+                               </div>
+
+                               {/* 3 KARTU RINGKASAN EKSEKUTIF */}
+                               <div className="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0">
+                                  <div className="bg-white/5 backdrop-blur-sm border border-white/10 rounded-2xl px-4 py-3">
+                                     <span className="block text-[9px] font-bold uppercase tracking-widest text-slate-400">Batch Site</span>
+                                     <span className="block text-lg md:text-xl font-black text-white mt-0.5 tabular-nums">{groupKeys.length}</span>
+                                  </div>
+                                  <div className="bg-white/5 backdrop-blur-sm border border-white/10 rounded-2xl px-4 py-3">
+                                     <span className="block text-[9px] font-bold uppercase tracking-widest text-slate-400">Total Slip</span>
+                                     <span className="block text-lg md:text-xl font-black text-amber-400 mt-0.5 tabular-nums">{filteredSlips.length}</span>
+                                  </div>
+                                  <div className="bg-white/5 backdrop-blur-sm border border-white/10 rounded-2xl px-4 py-3 min-w-[140px]">
+                                     <span className="block text-[9px] font-bold uppercase tracking-widest text-slate-400">Total Nilai THP</span>
+                                     <span className="block text-sm md:text-base font-black text-emerald-400 mt-1 tabular-nums truncate" title={`Rp ${grandTotalTHP.toLocaleString('id-ID')}`}>
+                                        Rp {grandTotalTHP.toLocaleString('id-ID')}
+                                     </span>
+                                  </div>
+                               </div>
+                            </div>
+                         </div>
+
+                         {/* 2. PANEL FILTER TERSTRUKTUR (1 BARIS SEJAJAR & PRESISI) */}
+                         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 md:p-5">
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
+                               <div className="md:col-span-5">
+                                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Pencarian Karyawan</label>
+                                  <div className="relative">
+                                     <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"/>
+                                     <input
+                                        type="text"
+                                        placeholder="Cari berdasarkan nama lengkap atau NIK..."
+                                        value={payslipHistorySearch}
+                                        onChange={(e) => setPayslipHistorySearch(e.target.value)}
+                                        className="w-full h-[42px] pl-10 pr-3.5 bg-slate-50 focus:bg-white border border-slate-200 focus:border-slate-900 rounded-xl text-xs font-bold text-slate-800 placeholder:text-slate-400 placeholder:font-medium outline-none transition-all"
+                                     />
+                                  </div>
+                               </div>
+
+                               <div className="md:col-span-3">
+                                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Periode Penggajian</label>
+                                  <input
+                                     type="month"
+                                     value={payslipHistoryPeriod}
+                                     onChange={(e) => setPayslipHistoryPeriod(e.target.value)}
+                                     className="w-full h-[42px] px-3.5 bg-slate-50 focus:bg-white border border-slate-200 focus:border-slate-900 rounded-xl text-xs font-bold text-slate-800 outline-none transition-all cursor-pointer"
+                                  />
+                               </div>
+
+                               <div className={hasActiveFilter ? 'md:col-span-3' : 'md:col-span-4'}>
+                                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Tempat Kerja / Site</label>
+                                  <select
+                                     value={payslipHistorySite}
+                                     onChange={(e) => setPayslipHistorySite(e.target.value)}
+                                     className="w-full h-[42px] px-3.5 bg-slate-50 focus:bg-white border border-slate-200 focus:border-slate-900 rounded-xl text-xs font-bold text-slate-800 outline-none transition-all cursor-pointer"
+                                  >
+                                     <option value="">Semua Tempat Kerja</option>
+                                     {masterSites.map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                                  </select>
+                               </div>
+
+                               {hasActiveFilter && (
+                                  <div className="md:col-span-1">
+                                     <button
+                                        type="button"
+                                        onClick={() => { setPayslipHistorySearch(''); setPayslipHistoryPeriod(''); setPayslipHistorySite(''); }}
+                                        className="w-full h-[42px] flex items-center justify-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-xl text-xs font-black transition-all"
+                                        title="Reset Semua Filter"
+                                     >
+                                        <RotateCcw size={14}/> <span className="md:hidden">Reset</span>
+                                     </button>
+                                  </div>
+                               )}
+                            </div>
+                         </div>
+
+                         {/* 3. CONTAINER DAFTAR SITE & TOOLBAR AKSI */}
+                         <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
+                            {/* TOOLBAR SELEKSI & EKSPOR PDF */}
+                            <div className="px-5 py-3.5 bg-slate-50/90 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                               <div className="flex flex-wrap items-center gap-2.5">
+                                  <label className="inline-flex items-center gap-2.5 bg-white border border-slate-200 hover:border-slate-300 px-3.5 py-2 rounded-xl cursor-pointer shadow-xs transition-all">
+                                     <input
+                                        type="checkbox"
+                                        checked={isAllFilteredChecked}
+                                        onChange={toggleAllFiltered}
+                                        className="w-4 h-4 shrink-0 rounded accent-slate-900 cursor-pointer"
+                                     />
+                                     <span className="text-xs font-black text-slate-700">
+                                        Pilih Semua <span className="text-slate-400 font-bold">({filteredSlips.length})</span>
+                                     </span>
+                                  </label>
+
+                                  {groupKeys.length > 0 && (
+                                     <div className="inline-flex items-center bg-slate-200/70 p-1 rounded-xl">
+                                        <button
+                                           type="button"
+                                           onClick={() => handleExpandCollapseAll(true)}
+                                           className="text-[11px] font-bold text-slate-700 hover:bg-white hover:shadow-xs px-3 py-1 rounded-lg transition-all"
+                                        >
+                                           Buka Semua
+                                        </button>
+                                        <button
+                                           type="button"
+                                           onClick={() => handleExpandCollapseAll(false)}
+                                           className="text-[11px] font-bold text-slate-700 hover:bg-white hover:shadow-xs px-3 py-1 rounded-lg transition-all"
+                                        >
+                                           Tutup Semua
+                                        </button>
+                                     </div>
+                                  )}
+
+                                  {selectedPayslipIds.length > 0 && (
+                                     <span className="inline-flex items-center gap-1.5 text-[11px] font-black bg-amber-100 text-amber-900 border border-amber-300 px-3 py-1.5 rounded-xl">
+                                        <CheckCircle2 size={13}/> <span>{selectedPayslipIds.length} Dipilih</span>
+                                     </span>
+                                  )}
+                               </div>
+
+                               <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                     type="button"
+                                     onClick={() => handleBulkDownloadPayslips('direct')}
+                                     disabled={selectedPayslipIds.length === 0 || bulkPdfProgress.active}
+                                     className="inline-flex items-center gap-1.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 px-3.5 py-2 rounded-xl text-xs font-black transition-all"
+                                     title="Unduh file PDF terpisah satu per satu"
+                                  >
+                                     <Download size={14}/> <span>PDF Terpisah ({selectedPayslipIds.length})</span>
+                                  </button>
+
+                                  <button
+                                     type="button"
+                                     onClick={() => handleBulkDownloadPayslips('zip')}
+                                     disabled={selectedPayslipIds.length === 0 || bulkPdfProgress.active}
+                                     className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-black text-amber-400 disabled:bg-slate-200 disabled:text-slate-400 px-4 py-2 rounded-xl text-xs font-black shadow-sm transition-all"
+                                     title="Unduh semua PDF terpisah per karyawan dalam 1 file ZIP rapi per folder Site"
+                                  >
+                                     <DownloadCloud size={14}/> <span>Unduh Paket (.ZIP)</span>
+                                  </button>
+
+                                  {(user?.can_delete_hrd || user?.role === 'admin') && selectedPayslipIds.length > 0 && (
+                                     <button
+                                        type="button"
+                                        onClick={handleBulkDeletePayslips}
+                                        disabled={loading || bulkPdfProgress.active}
+                                        className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2 rounded-xl text-xs font-black shadow-sm transition-all"
+                                     >
+                                        <Trash2 size={14}/> <span>Hapus ({selectedPayslipIds.length})</span>
+                                     </button>
+                                  )}
+                               </div>
+                            </div>
+
+                            {/* 4. DAFTAR KELOMPOK PER PERIODE & SITE */}
+                            <div className="p-4 md:p-5 space-y-3.5 bg-slate-50/40">
+                               {groupKeys.length === 0 ? (
+                                  <div className="py-16 text-center bg-white rounded-2xl border border-dashed border-slate-300">
+                                     <div className="w-14 h-14 bg-slate-100 text-slate-300 rounded-2xl flex items-center justify-center mx-auto mb-3">
+                                        <FileText size={28}/>
+                                     </div>
+                                     <p className="text-sm font-black text-slate-700">Belum Ada Data Payslip</p>
+                                     <p className="text-xs text-slate-400 font-medium mt-1">Ubah filter pencarian/periode atau unggah file Excel di menu Upload Payslip.</p>
+                                  </div>
+                               ) : (
+                                  groupKeys.map(groupKey => {
+                                     const { period, site, slips: siteSlips } = groupedSlipsBySite[groupKey];
+                                     const isOpen = !!expandedPayslipSites[groupKey];
+                                     const siteTotalTHP = siteSlips.reduce((sum, s) => sum + Number(s.net_salary || 0), 0);
+                                     const isAllSiteChecked = siteSlips.every(s => selectedPayslipIds.includes(s.id));
+                                     const siteCheckedCount = siteSlips.filter(s => selectedPayslipIds.includes(s.id)).length;
+
+                                     return (
+                                        <div
+                                           key={groupKey}
+                                           className={`bg-white rounded-2xl border transition-all overflow-hidden ${
+                                              isOpen
+                                                 ? 'border-slate-300 shadow-md ring-1 ring-slate-900/5'
+                                                 : siteCheckedCount > 0
+                                                 ? 'border-amber-300 shadow-xs'
+                                                 : 'border-slate-200 hover:border-slate-300 shadow-xs'
+                                           }`}
+                                        >
+                                           {/* HEADER ACCORDION SITE */}
+                                           <div
+                                              onClick={() => setExpandedPayslipSites(prev => ({ ...prev, [groupKey]: !prev[groupKey] }))}
+                                              className={`px-5 py-4 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-l-4 transition-colors ${
+                                                 isOpen ? 'border-l-amber-500 bg-slate-50/60' : 'border-l-slate-900 hover:bg-slate-50/60'
+                                              }`}
+                                           >
+                                              <div className="flex items-center gap-3.5 min-w-0">
+                                                 <input
+                                                    type="checkbox"
+                                                    checked={isAllSiteChecked}
+                                                    onClick={(e) => e.stopPropagation()}
+                                                    onChange={() => toggleSiteCheck(siteSlips)}
+                                                    title={`Pilih semua slip di ${site} (${period})`}
+                                                    className="w-4 h-4 shrink-0 rounded accent-slate-900 cursor-pointer"
+                                                 />
+                                                 <div className="w-10 h-10 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0 shadow-xs">
+                                                    <Building2 size={18}/>
+                                                 </div>
+                                                 <div className="min-w-0">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                       <span className="bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-md">
+                                                          {formatPeriodBadge(period)}
+                                                       </span>
+                                                       <h4 className="font-black text-slate-900 text-sm md:text-base truncate">{site}</h4>
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-bold text-slate-500">
+                                                       <span>{siteSlips.length} Karyawan</span>
+                                                       <span className="text-slate-300">•</span>
+                                                       <span className="text-slate-400">Periode {period}</span>
+                                                       {siteCheckedCount > 0 && (
+                                                          <>
+                                                             <span className="text-slate-300">•</span>
+                                                             <span className="text-amber-700 font-black">{siteCheckedCount} Dipilih</span>
+                                                          </>
+                                                       )}
+                                                    </div>
+                                                 </div>
+                                              </div>
+
+                                              <div className="flex items-center justify-between sm:justify-end gap-5 pl-7 sm:pl-0 shrink-0">
+                                                 <div className="text-left sm:text-right">
+                                                    <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Total THP Site</span>
+                                                    <span className="block text-sm md:text-base font-black text-emerald-700 tabular-nums">
+                                                       Rp {siteTotalTHP.toLocaleString('id-ID')}
+                                                    </span>
+                                                 </div>
+                                                 <span className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors ${isOpen ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-500 border-slate-200'}`}>
+                                                    {isOpen ? <ChevronDown size={16}/> : <ChevronRight size={16}/>}
+                                                 </span>
+                                              </div>
+                                           </div>
+
+                                           {/* TABEL DAFTAR KARYAWAN */}
+                                           {isOpen && (
+                                              <div className="border-t border-slate-200 overflow-x-auto bg-white">
+                                                 <table className="min-w-full text-left text-xs whitespace-nowrap">
+                                                    <thead className="bg-slate-50/90 text-[10px] text-slate-400 uppercase tracking-wider border-b border-slate-200">
+                                                       <tr>
+                                                          <th className="px-4 py-3 w-12 text-center font-black">Pilih</th>
+                                                          <th className="px-4 py-3 font-black">Karyawan & Jabatan</th>
+                                                          <th className="px-4 py-3 font-black text-center">Periode</th>
+                                                          <th className="px-4 py-3 font-black text-right">Take Home Pay</th>
+                                                          <th className="px-4 py-3 font-black">Password Akses Link</th>
+                                                          <th className="px-4 py-3 font-black text-center">Aksi</th>
+                                                       </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-slate-100">
+                                                       {siteSlips.map(slip => {
+                                                          const meta = getPayslipEmployeeMeta(slip);
+                                                          const isChecked = selectedPayslipIds.includes(slip.id);
+                                                          const initials = (meta.name || 'K').trim().split(/\s+/).map(n => n[0]).join('').substring(0, 2).toUpperCase();
+                                                          const isEditingPwd = editingPasswordSlipId === slip.id;
+                                                          const isPwdShown = !!visiblePasswords[slip.id];
+                                                          const shareMsg = `Halo ${meta.name},\nSlip Gaji Anda periode ${formatPayslipMonthTitle(slip.period_month)} sudah terbit.\n\nLink Akses: ${getPublicPayslipUrl()}\nPassword Slip: ${slip.access_password || '(Belum diatur)'}\n\nMohon jaga kerahasiaan password ini.`;
+
+                                                          return (
+                                                             <tr
+                                                                key={slip.id}
+                                                                className={`transition-colors ${
+                                                                   meta.isUnregistered
+                                                                      ? 'bg-amber-50/90 hover:bg-amber-100/70 border-l-4 border-l-amber-500'
+                                                                      : isChecked
+                                                                      ? 'bg-blue-50/40'
+                                                                      : 'hover:bg-slate-50/80'
+                                                                }`}
+                                                             >
+                                                                <td className="px-4 py-3 text-center">
+                                                                   <input
+                                                                      type="checkbox"
+                                                                      checked={isChecked}
+                                                                      onChange={() => toggleSingleSlipCheck(slip.id)}
+                                                                      className="w-4 h-4 shrink-0 rounded accent-slate-900 cursor-pointer"
+                                                                   />
+                                                                </td>
+                                                                <td className="px-4 py-3">
+                                                                   <div className="flex items-center gap-3">
+                                                                      <div className={`w-8 h-8 rounded-lg border font-black text-[10px] flex items-center justify-center shrink-0 ${
+                                                                         meta.isUnregistered
+                                                                            ? 'bg-amber-200 border-amber-400 text-amber-950'
+                                                                            : 'bg-slate-100 border-slate-200 text-slate-700'
+                                                                      }`}>
+                                                                         {initials}
+                                                                      </div>
+                                                                      <div>
+                                                                         <div className="font-black text-slate-800 flex items-center gap-2">
+                                                                            <span>{meta.name}</span>
+                                                                            {meta.isUnregistered && (
+                                                                               <span className="bg-amber-200 text-amber-950 border border-amber-400 text-[9px] font-black uppercase px-2 py-0.5 rounded-md">
+                                                                                  Belum Terdaftar DB
+                                                                               </span>
+                                                                            )}
+                                                                         </div>
+                                                                         <div className="text-[10px] text-slate-500 font-bold mt-0.5">
+                                                                            NIK: <span className="text-slate-700">{meta.nik}</span> • {meta.position}
+                                                                         </div>
+                                                                      </div>
+                                                                   </div>
+                                                                </td>
+                                                                <td className="px-4 py-3 text-center">
+                                                                   <span className="bg-white text-slate-700 border border-slate-200 px-2.5 py-1 rounded-lg font-bold text-[10px]">
+                                                                      {slip.period_month}
+                                                                   </span>
+                                                                </td>
+                                                                <td className="px-4 py-3 text-right">
+                                                                   <div className="font-black text-emerald-700 text-sm tabular-nums">
+                                                                      Rp {Number(slip.net_salary || 0).toLocaleString('id-ID')}
+                                                                   </div>
+                                                                   <div className="text-[10px] font-bold text-slate-400 tabular-nums">
+                                                                      Gapok: Rp {Number(slip.base_salary || 0).toLocaleString('id-ID')}
+                                                                   </div>
+                                                                </td>
+
+                                                                {/* KOLOM PASSWORD UNIK PER SLIP (EDITABLE OLEH HRD) */}
+                                                                <td className="px-4 py-3">
+                                                                   {isEditingPwd ? (
+                                                                      <div className="flex items-center gap-1.5">
+                                                                         <input
+                                                                            type="text"
+                                                                            value={editPasswordInput}
+                                                                            onChange={(e) => setEditPasswordInput(e.target.value)}
+                                                                            placeholder="Min 4 karakter..."
+                                                                            className="w-28 px-2 py-1 text-xs font-mono font-bold bg-white border-2 border-slate-900 rounded-lg focus:outline-none"
+                                                                            autoFocus
+                                                                         />
+                                                                         <button
+                                                                            type="button"
+                                                                            onClick={() => handleSaveSlipPassword(slip)}
+                                                                            className="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-lg text-[10px] font-black"
+                                                                         >
+                                                                            Simpan
+                                                                         </button>
+                                                                         <button
+                                                                            type="button"
+                                                                            onClick={() => { setEditingPasswordSlipId(null); setEditPasswordInput(''); }}
+                                                                            className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-2 py-1 rounded-lg text-[10px] font-bold"
+                                                                         >
+                                                                            Batal
+                                                                         </button>
+                                                                      </div>
+                                                                   ) : (
+                                                                      <div className="flex items-center gap-1.5">
+                                                                         <span className="font-mono font-black text-[11px] bg-white border border-slate-300 text-slate-800 px-2.5 py-1 rounded-lg min-w-[92px] text-center select-all">
+                                                                            {slip.access_password
+                                                                               ? (isPwdShown ? slip.access_password : '••••••••')
+                                                                               : <span className="text-slate-400 font-sans text-[10px]">Belum ada</span>}
+                                                                         </span>
+                                                                         <button
+                                                                            type="button"
+                                                                            onClick={() => setVisiblePasswords(p => ({ ...p, [slip.id]: !p[slip.id] }))}
+                                                                            className="p-1.5 bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded-lg transition"
+                                                                            title={isPwdShown ? 'Sembunyikan Password' : 'Tampilkan Password'}
+                                                                         >
+                                                                            {isPwdShown ? <EyeOff size={12}/> : <Eye size={12}/>}
+                                                                         </button>
+                                                                         <button
+                                                                            type="button"
+                                                                            onClick={() => { setEditingPasswordSlipId(slip.id); setEditPasswordInput(slip.access_password || ''); }}
+                                                                            className="p-1.5 bg-white hover:bg-blue-50 text-blue-600 border border-slate-200 rounded-lg transition"
+                                                                            title="Ubah Password Manual"
+                                                                         >
+                                                                            <Edit size={12}/>
+                                                                         </button>
+                                                                         <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                               const usedSet = new Set(payrollHistory.map(p => String(p.access_password || '').toLowerCase()));
+                                                                               handleSaveSlipPassword(slip, generateUniquePayslipPassword(usedSet));
+                                                                            }}
+                                                                            className="p-1.5 bg-white hover:bg-amber-50 text-amber-600 border border-slate-200 rounded-lg transition"
+                                                                            title="Acak Password Baru"
+                                                                         >
+                                                                            <RefreshCw size={12}/>
+                                                                         </button>
+                                                                         {slip.access_password && (
+                                                                            <>
+                                                                               <button
+                                                                                  type="button"
+                                                                                  onClick={() => handleCopyText(shareMsg, `Link & Password slip milik ${meta.name} berhasil disalin! Tinggal paste ke WhatsApp.`)}
+                                                                                  className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-2 py-1 rounded-lg text-[10px] font-black transition"
+                                                                                  title="Salin Link + Password untuk dikirim ke WA Karyawan"
+                                                                               >
+                                                                                  <Copy size={11}/> <span>Salin WA</span>
+                                                                               </button>
+                                                                               {formatWhatsAppNumber(meta.phone) && (
+                                                                                  <button
+                                                                                     type="button"
+                                                                                     onClick={() => handleSendPayslipWA(meta.phone, shareMsg, meta.name)}
+                                                                                     className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-black shadow-xs transition"
+                                                                                     title={`Kirim langsung ke WhatsApp (${meta.phone})`}
+                                                                                  >
+                                                                                     <Send size={11}/> <span>Kirim WA</span>
+                                                                                  </button>
+                                                                               )}
+                                                                            </>
+                                                                         )}
+                                                                      </div>
+                                                                   )}
+                                                                </td>
+
+                                                                <td className="px-4 py-3 text-center">
+                                                                   <div className="flex items-center justify-center gap-1.5">
+                                                                      <button
+                                                                         type="button"
+                                                                         onClick={() => setSelectedPayslipView(slip)}
+                                                                         className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded-lg text-[10px] font-black transition-all shadow-xs"
+                                                                         title="Lihat & Cetak Slip Gaji"
+                                                                      >
+                                                                         <FileText size={12} className="text-amber-400"/> <span>Lihat Slip</span>
+                                                                      </button>
+                                                                      {(user?.can_delete_hrd || user?.role === 'admin') && (
+                                                                         <button
+                                                                            type="button"
+                                                                            onClick={() => handleDeletePayslip(slip)}
+                                                                            className="p-1.5 bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 hover:border-rose-200 rounded-lg transition-all"
+                                                                            title="Hapus Payslip"
+                                                                         >
+                                                                            <Trash2 size={13}/>
+                                                                         </button>
+                                                                      )}
+                                                                   </div>
+                                                                </td>
+                                                             </tr>
+                                                          );
+                                                       })}
+                                                    </tbody>
+                                                 </table>
+                                              </div>
+                                           )}
+                                        </div>
+                                     );
+                                  })
+                               )}
+                            </div>
+                         </div>
+                      </div>
+                   );
+                })()}
              </div>
           ) : currentView.module === 'SETTINGS' ? (
             <div className="max-w-5xl animate-fade-in">
@@ -4308,62 +5597,298 @@ const AdminDashboard = ({ setAuth }) => {
         </div>
       )}
 
-      {/* MODAL BANTUAN PAYROLL INTERAKTIF */}
-      {showPayrollInfoModal && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-md animate-fade-in">
-          <div className="bg-white w-full max-w-2xl rounded-[2.5rem] shadow-2xl overflow-hidden flex flex-col relative transform transition-all scale-100">
-             
-             {/* Header Gradient */}
-             <div className="bg-gradient-to-r from-purple-600 to-indigo-600 p-6 md:p-8 text-white text-center relative overflow-hidden shrink-0">
-                <div className="absolute top-0 right-0 p-4 opacity-20"><Info size={120} className="transform rotate-12"/></div>
-                <button onClick={() => setShowPayrollInfoModal(false)} className="absolute top-4 right-4 bg-white/20 hover:bg-white/40 p-2 rounded-full transition-colors z-10"><X size={20}/></button>
-                <div className="relative z-10">
-                   <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4 backdrop-blur-sm border border-white/30 shadow-inner"><Layers size={32}/></div>
-                   <h2 className="text-2xl font-black tracking-tight mb-1">Panduan Rumus Payroll Pintar</h2>
-                   <p className="text-purple-100 text-xs font-medium">Pelajari bagaimana sistem Syntegra menghitung gaji karyawan secara otomatis dari Excel.</p>
-                </div>
-             </div>
+      {/* MODAL EDITOR KOMPONEN GAJI SAAT REVIEW (EDIT, TAMBAH, HAPUS SEBELUM TERBIT) */}
+      {editingCompRowIdx !== null && payslipPreviewData[editingCompRowIdx] && (() => {
+        const targetRow = payslipPreviewData[editingCompRowIdx];
+        const previewEarning = editCompForm.items.filter(i => i.type === 'earning').reduce((s, i) => s + (Number(i.amount) || 0), 0);
+        const previewDeduction = editCompForm.items.filter(i => i.type === 'deduction').reduce((s, i) => s + (Number(i.amount) || 0), 0);
+        const previewBenefit = editCompForm.items.filter(i => i.type === 'benefit').reduce((s, i) => s + (Number(i.amount) || 0), 0);
+        const previewTHP = Math.max(0, (Number(editCompForm.base_salary) || 0) + previewEarning - previewDeduction);
 
-             {/* Konten Scroll */}
-             <div className="p-6 md:p-8 overflow-y-auto max-h-[60vh] custom-scrollbar bg-slate-50 space-y-6">
-                
-                <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm relative overflow-hidden">
-                   <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-blue-500"></div>
-                   <h3 className="font-black text-slate-800 text-sm mb-2 flex items-center gap-2"><div className="bg-blue-100 text-blue-600 w-6 h-6 rounded-full flex items-center justify-center text-[10px]">1</div>Kalkulasi Prorata (Kehadiran)</h3>
-                   <p className="text-xs text-slate-600 leading-relaxed mb-3">Sistem membaca jumlah kehadiran di Excel, lalu membaginya dengan target hari sebulan. Jika karyawan absen (tidak <i>full</i>), gajinya akan otomatis terpotong proporsional.</p>
-                   <div className="bg-blue-50 text-blue-800 p-3 rounded-xl border border-blue-100 font-mono text-[10px] md:text-xs text-center shadow-inner">
-                      Rumus: ( Gaji Pokok HRIS ÷ Target Hari Sebulan ) × Total Hadir di Excel
-                   </div>
+        return (
+          <div className="fixed inset-0 z-[260] bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+            <div className="bg-white w-full max-w-3xl max-h-[92vh] rounded-[2rem] shadow-2xl overflow-hidden flex flex-col">
+              {/* Header */}
+              <div className="bg-slate-900 px-6 py-5 text-white flex justify-between items-center border-b-2 border-amber-500 shrink-0">
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">Review & Koreksi Sebelum Rilis</span>
+                  <h3 className="font-black text-base md:text-lg mt-0.5">{targetRow.officialName}</h3>
+                  <p className="text-[11px] text-slate-400 font-bold">NIK: {targetRow.nik || '-'} • Periode {targetRow.period_month} • {targetRow.site_location}</p>
                 </div>
+                <button type="button" onClick={() => setEditingCompRowIdx(null)} className="p-2 bg-white/10 hover:bg-white/20 rounded-full transition">
+                  <X size={18}/>
+                </button>
+              </div>
 
-                <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm relative overflow-hidden">
-                   <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-red-500"></div>
-                   <h3 className="font-black text-slate-800 text-sm mb-2 flex items-center gap-2"><div className="bg-red-100 text-red-600 w-6 h-6 rounded-full flex items-center justify-center text-[10px]">2</div>Denda Keterlambatan Otomatis</h3>
-                   <p className="text-xs text-slate-600 leading-relaxed mb-3">Sistem menyeleksi <b>Jam Masuk</b> di Excel. Jika jam tersebut melewati "Batas Jam Masuk" yang kamu tentukan di awal, maka karyawan dianggap telat dan langsung dikalikan denda.</p>
-                   <div className="bg-red-50 text-red-800 p-3 rounded-xl border border-red-100 font-mono text-[10px] md:text-xs text-center shadow-inner">
-                      Rumus: Total Hari Telat × Nominal Denda Telat (Rp)
-                   </div>
-                </div>
-
-                <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm relative overflow-hidden">
-                   <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-emerald-500"></div>
-                   <h3 className="font-black text-slate-800 text-sm mb-2 flex items-center gap-2"><div className="bg-emerald-100 text-emerald-600 w-6 h-6 rounded-full flex items-center justify-center text-[10px]">3</div>Penyesuaian Manual (Step 2)</h3>
-                   <p className="text-xs text-slate-600 leading-relaxed mb-3">Di tahap ini, kamu punya kendali penuh. Kamu bisa menimpa <i>(override)</i> potongan sistem dengan angka aslimu sendiri, atau menambah kolom baru seperti Lembur (+), Kasbon (-), PPN, dan BPJS.</p>
+              {/* Body */}
+              <div className="p-6 overflow-y-auto custom-scrollbar flex-1 space-y-6 bg-slate-50/50">
+                {/* 1. BASIC SALARY */}
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Basic Salary / Gaji Pokok (Rp)</label>
+                  <input
+                    type="number"
+                    value={editCompForm.base_salary}
+                    onChange={(e) => setEditCompForm(prev => ({ ...prev, base_salary: Number(e.target.value) || 0 }))}
+                    className="w-full px-4 py-2.5 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-slate-900 rounded-xl text-base font-black text-slate-900 outline-none tabular-nums"
+                  />
                 </div>
 
-                <div className="bg-slate-900 p-6 rounded-3xl text-white shadow-md text-center">
-                   <h3 className="font-black text-amber-400 text-sm uppercase tracking-widest mb-2">Final: Total Terima (THP)</h3>
-                   <p className="text-xs text-slate-400 mb-4 font-medium">Angka akhir yang dikirim ke Finance merupakan gabungan dari seluruh proses di atas.</p>
-                   <div className="inline-block bg-slate-800 px-4 py-3 rounded-2xl border border-slate-700 text-xs md:text-sm font-black text-emerald-400 shadow-inner">
-                      THP = Gaji Prorata - Denda Telat + Tunjangan - Potongan Lain
-                   </div>
+                {/* 2. DAFTAR KOMPONEN AKTIF (EDIT NAMA, TIPE, VALUE, ATAU HAPUS) */}
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider">Komponen Gaji, Potongan & Benefit ({editCompForm.items.length})</h4>
+                    <span className="text-[10px] font-bold text-slate-400">Hanya komponen di daftar ini yang tampil di Slip PDF</span>
+                  </div>
+
+                  {editCompForm.items.length === 0 ? (
+                    <div className="py-5 text-center text-xs font-bold text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                      Belum ada komponen tambahan (hanya Basic Salary). Tambahkan di bawah jika perlu.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {editCompForm.items.map((comp, cIdx) => (
+                        <div key={comp._uid || cIdx} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                          <div className="md:col-span-5">
+                            <input
+                              type="text"
+                              value={comp.name}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setEditCompForm(prev => ({
+                                  ...prev,
+                                  items: prev.items.map((it, idx) => idx === cIdx ? { ...it, name: val } : it)
+                                }));
+                              }}
+                              placeholder="Nama Komponen..."
+                              className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:border-slate-900"
+                            />
+                          </div>
+                          <div className="md:col-span-3">
+                            <select
+                              value={comp.type}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setEditCompForm(prev => ({
+                                  ...prev,
+                                  items: prev.items.map((it, idx) => idx === cIdx ? { ...it, type: val } : it)
+                                }));
+                              }}
+                              className={`w-full px-2.5 py-2 border rounded-lg text-xs font-black outline-none cursor-pointer ${
+                                comp.type === 'deduction'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : comp.type === 'benefit'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              <option value="earning">Earning (+)</option>
+                              <option value="deduction">Deduction (-)</option>
+                              <option value="benefit">Benefit* (Perusahaan)</option>
+                            </select>
+                          </div>
+                          <div className="md:col-span-3">
+                            <input
+                              type="number"
+                              value={comp.amount}
+                              onChange={(e) => {
+                                const val = Math.abs(Number(e.target.value) || 0);
+                                setEditCompForm(prev => ({
+                                  ...prev,
+                                  items: prev.items.map((it, idx) => idx === cIdx ? { ...it, amount: val } : it)
+                                }));
+                              }}
+                              placeholder="Nominal Rp"
+                              className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-black text-slate-900 text-right tabular-nums focus:outline-none focus:border-slate-900"
+                            />
+                          </div>
+                          <div className="md:col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setEditCompForm(prev => ({ ...prev, items: prev.items.filter((_, idx) => idx !== cIdx) }))}
+                              className="p-2 bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 hover:border-rose-200 rounded-lg transition"
+                              title="Hapus Komponen"
+                            >
+                              <Trash2 size={14}/>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* FORM TAMBAH KOMPONEN BARU */}
+                  <div className="mt-4 pt-4 border-t border-slate-200">
+                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2">Tambah Komponen Baru</label>
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                      <div className="md:col-span-5">
+                        <input
+                          type="text"
+                          value={newCompDraft.name}
+                          onChange={(e) => setNewCompDraft(p => ({ ...p, name: e.target.value }))}
+                          placeholder="Cth: Overtime / Bonus / BPJS Health Company"
+                          className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-xs font-bold focus:outline-none focus:border-slate-900"
+                        />
+                      </div>
+                      <div className="md:col-span-3">
+                        <select
+                          value={newCompDraft.type}
+                          onChange={(e) => setNewCompDraft(p => ({ ...p, type: e.target.value }))}
+                          className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold focus:outline-none focus:border-slate-900"
+                        >
+                          <option value="earning">Earning (+)</option>
+                          <option value="deduction">Deduction (-)</option>
+                          <option value="benefit">Benefit* (Perusahaan)</option>
+                        </select>
+                      </div>
+                      <div className="md:col-span-2">
+                        <input
+                          type="number"
+                          value={newCompDraft.amount}
+                          onChange={(e) => setNewCompDraft(p => ({ ...p, amount: e.target.value }))}
+                          placeholder="Nominal"
+                          className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-xs font-bold text-right tabular-nums focus:outline-none focus:border-slate-900"
+                        />
+                      </div>
+                      <div className="md:col-span-2">
+                        <button
+                          type="button"
+                          onClick={handleAddDraftComponentToEditor}
+                          className="w-full bg-slate-900 hover:bg-black text-amber-400 py-2 px-3 rounded-lg text-xs font-black flex items-center justify-center gap-1 transition"
+                        >
+                          <PlusCircle size={14}/> <span>Tambah</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-             </div>
-             
-             <div className="p-5 border-t border-slate-100 bg-white text-center">
-                <button onClick={() => setShowPayrollInfoModal(false)} className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-8 py-3 rounded-xl font-bold text-sm transition shadow-sm w-full md:w-auto">Mengerti, Tutup Panduan</button>
-             </div>
+                {/* 3. INFO METADATA SLIP (PTKP, JOIN DATE & REKENING TRANSFER) */}
+                <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+                  <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider mb-3">Detail Identitas & Rekening Transfer Slip</h4>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Position</label>
+                      <input type="text" value={editCompForm.meta.position || ''} onChange={e => setEditCompForm(p => ({ ...p, meta: { ...p.meta, position: e.target.value } }))} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"/>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">PTKP Status</label>
+                      <input type="text" value={editCompForm.meta.ptkp_status || ''} onChange={e => setEditCompForm(p => ({ ...p, meta: { ...p.meta, ptkp_status: e.target.value } }))} placeholder="Cth: TK/0" className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"/>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Join Date</label>
+                      <input type="text" value={editCompForm.meta.join_date || ''} onChange={e => setEditCompForm(p => ({ ...p, meta: { ...p.meta, join_date: e.target.value } }))} placeholder="Cth: 14 Februari 2025" className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"/>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Bank Name</label>
+                      <input type="text" value={editCompForm.meta.bank_name || ''} onChange={e => setEditCompForm(p => ({ ...p, meta: { ...p.meta, bank_name: e.target.value } }))} placeholder="Cth: Mandiri" className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"/>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Account Number</label>
+                      <input type="text" value={editCompForm.meta.bank_account || ''} onChange={e => setEditCompForm(p => ({ ...p, meta: { ...p.meta, bank_account: e.target.value } }))} placeholder="Nomor Rekening..." className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"/>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Account Holder</label>
+                      <input type="text" value={editCompForm.meta.bank_holder || ''} onChange={e => setEditCompForm(p => ({ ...p, meta: { ...p.meta, bank_holder: e.target.value } }))} placeholder="Nama Pemilik Rekening..." className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"/>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Footer Ringkasan Live & Simpan */}
+              <div className="px-6 py-4 bg-white border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-4 text-xs">
+                  <div>
+                    <span className="block text-[9px] font-black text-slate-400 uppercase">Total Earning</span>
+                    <span className="font-black text-emerald-700 tabular-nums">Rp {((Number(editCompForm.base_salary) || 0) + previewEarning).toLocaleString('id-ID')}</span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] font-black text-slate-400 uppercase">Total Deductions</span>
+                    <span className="font-black text-rose-600 tabular-nums">Rp {previewDeduction.toLocaleString('id-ID')}</span>
+                  </div>
+                  {previewBenefit > 0 && (
+                    <div>
+                      <span className="block text-[9px] font-black text-slate-400 uppercase">Total Benefit*</span>
+                      <span className="font-black text-indigo-600 tabular-nums">Rp {previewBenefit.toLocaleString('id-ID')}</span>
+                    </div>
+                  )}
+                  <div className="pl-3 border-l border-slate-200">
+                    <span className="block text-[9px] font-black text-slate-500 uppercase">Take Home Pay</span>
+                    <span className="text-base font-black text-slate-900 tabular-nums">Rp {previewTHP.toLocaleString('id-ID')}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 justify-end">
+                  <button type="button" onClick={() => setEditingCompRowIdx(null)} className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition">
+                    Batal
+                  </button>
+                  <button type="button" onClick={handleSavePayslipComponentEditor} className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 transition">
+                    <Save size={15}/> <span>Simpan Perubahan</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL POP-UP DETAIL / CETAK SLIP GAJI (FORMAT PORTAL HOME) */}
+      {selectedPayslipView && (
+        <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[300] flex justify-center items-center p-4">
+          <div className="bg-white w-full max-w-4xl max-h-[95vh] overflow-y-auto rounded-2xl shadow-2xl flex flex-col relative">
+            <div className="sticky top-0 bg-slate-50 border-b border-slate-200 p-4 flex justify-between items-center z-10">
+              <h3 className="font-black text-slate-800 flex items-center gap-2">
+                <FileText size={18} className="text-blue-600"/> Pratinjau Slip Gaji Karyawan
+              </h3>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSinglePayslipPDF(selectedPayslipView)}
+                  className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2 rounded-lg font-bold text-sm flex items-center gap-2 shadow-md transition-all"
+                >
+                  <Download size={16}/> Download PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPayslipView(null)}
+                  className="bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 px-5 py-2 rounded-lg font-bold text-sm flex items-center gap-2 transition-all"
+                >
+                  <X size={16}/> Tutup
+                </button>
+              </div>
+            </div>
+            {renderPayslipPaper(selectedPayslipView, 'hrd-official-payslip-print', false)}
+          </div>
+        </div>
+      )}
+
+      {/* AREA RENDER BULK PDF (ANTI-BLANK: OPACITY 1 DI BALIK LOADING OVERLAY) */}
+      {bulkPrintingSlip && (
+        <div className="fixed inset-0 z-[350] bg-white overflow-y-auto py-4">
+          {renderPayslipPaper(bulkPrintingSlip, 'bulk-payslip-render-target', true)}
+        </div>
+      )}
+
+      {/* OVERLAY PROGRESS DOWNLOAD BULK PDF */}
+      {bulkPdfProgress.active && (
+        <div className="fixed inset-0 z-[400] bg-slate-900/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-[2rem] p-8 max-w-md w-full text-center shadow-2xl">
+            <div className="w-16 h-16 bg-purple-100 text-purple-600 rounded-full flex items-center justify-center mx-auto mb-4">
+              <RefreshCw size={32} className="animate-spin"/>
+            </div>
+            <h3 className="font-black text-slate-900 text-lg mb-1">Menyusun File PDF Payslip...</h3>
+            <p className="text-xs font-bold text-purple-600 mb-3">
+              Memproses {bulkPdfProgress.current} dari {bulkPdfProgress.total} karyawan
+            </p>
+            <p className="text-xs text-slate-500 font-medium bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 truncate">
+              {bulkPdfProgress.currentName}
+            </p>
+            <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden mt-4">
+              <div
+                className="bg-purple-600 h-full transition-all duration-300"
+                style={{ width: `${bulkPdfProgress.total > 0 ? Math.round((bulkPdfProgress.current / bulkPdfProgress.total) * 100) : 0}%` }}
+              ></div>
+            </div>
+            <p className="text-[10px] text-slate-400 font-bold mt-3">Mohon jangan tutup tab ini sampai unduhan selesai.</p>
           </div>
         </div>
       )}
