@@ -16,6 +16,10 @@ const PortalHome = () => {
   const [activeSettingsTab, setActiveSettingsTab] = useState('profile');
   const [allUsers, setAllUsers] = useState([]);
   const [search, setSearch] = useState('');
+  // State Panel Kelola Akses 1 Halaman (Desktop/Laptop)
+  const [selectedAccessUserId, setSelectedAccessUserId] = useState(null);
+  const [accessDivFilter, setAccessDivFilter] = useState('');
+  const [savingAccessUserId, setSavingAccessUserId] = useState(null);
 
   // Tambahkan di area deklarasi state (di bawah state pengguna/pencarian)
   const [notifications, setNotifications] = useState([]);
@@ -70,20 +74,33 @@ const PortalHome = () => {
     hrd: true
   });
 
-  // Load preferensi saat user login
+  // Load preferensi notifikasi per menu & init OneSignal (Anti Error 400)
   useEffect(() => {
-    if (user?.id) { 
-      try {
-        OneSignal.init({
-          appId: "69d9f780-2a9f-4490-8aef-a7e8fa96fe2f",
-        }).then(() => {
-          OneSignal.login(String(user.id)); 
-        });
-      } catch (error) {
-        console.error("OneSignal Error:", error);
+    if (!user?.id) return;
+
+    try {
+      const savedPrefs = localStorage.getItem(`syntegra_notif_prefs_${user.id}`);
+      if (savedPrefs) {
+        setMenuNotifPrefs(prev => ({ ...prev, ...JSON.parse(savedPrefs) }));
       }
-    }
-  }, [user]);
+    } catch (e) {}
+
+    const initOneSignal = async () => {
+      try {
+        if (!window.__oneSignalInitialized) {
+          await OneSignal.init({
+            appId: "69d9f780-2a9f-4490-8aef-a7e8fa96fe2f",
+            allowLocalhostAsSecureOrigin: true,
+          });
+          window.__oneSignalInitialized = true;
+        }
+        await OneSignal.login(`syntegra_user_${user.id}`);
+      } catch (error) {
+        console.warn("OneSignal dilewati:", error);
+      }
+    };
+    initOneSignal();
+  }, [user?.id]);
 
   // Fungsi toggle per menu
   const handleToggleMenuNotif = async (e, menuKey, menuName) => {
@@ -385,22 +402,137 @@ const PortalHome = () => {
     }
   };
 
+  // Update 1 hak akses (Optimistic Update: instan tanpa lag/kedip)
   const updatePermission = async (userId, field, value) => {
-    await fetchUsers();
-    await refreshUserData();
+    setSavingAccessUserId(userId);
+    setAllUsers(prev => prev.map(u => String(u.id) === String(userId) ? { ...u, [field]: value } : u));
 
     const { error } = await supabase
       .from('initial_users')
       .update({ [field]: value })
       .eq('id', userId);
 
+    setSavingAccessUserId(null);
     if (error) {
-      alert(error.message);
+      alert('Gagal mengubah hak akses: ' + error.message);
+      fetchUsers();
       return;
     }
 
-    fetchUsers();
+    if (String(user?.id) === String(userId)) {
+      setUser(prev => {
+        const updated = { ...prev, [field]: value };
+        localStorage.setItem('syntegra_user_session', JSON.stringify(updated));
+        return updated;
+      });
+    }
   };
+
+  // Update banyak hak akses sekaligus (untuk tombol "Pilih Semua / Matikan Semua" per Modul)
+  const updateBulkPermissions = async (userId, fieldsObj) => {
+    setSavingAccessUserId(userId);
+    setAllUsers(prev => prev.map(u => String(u.id) === String(userId) ? { ...u, ...fieldsObj } : u));
+
+    const { error } = await supabase
+      .from('initial_users')
+      .update(fieldsObj)
+      .eq('id', userId);
+
+    setSavingAccessUserId(null);
+    if (error) {
+      alert('Gagal mengubah hak akses massal: ' + error.message);
+      fetchUsers();
+      return;
+    }
+
+    if (String(user?.id) === String(userId)) {
+      setUser(prev => {
+        const updated = { ...prev, ...fieldsObj };
+        localStorage.setItem('syntegra_user_session', JSON.stringify(updated));
+        return updated;
+      });
+    }
+  };
+
+  // Definisi Lengkap Semua Modul & Sub-Menu (Menggunakan Kolom Database yang Sudah Ada)
+  const ACCESS_MODULES = [
+    {
+      id: 'portal_umum',
+      title: '1. Menu Umum, Komunikasi & Portal',
+      accent: 'slate',
+      items: [
+        { key: 'can_access_task', label: 'Akses Menu Task Management', defaultTrue: true },
+        { key: 'can_access_mail', label: 'Akses Pesan Internal (Mail)', defaultTrue: true },
+        { key: 'can_access_payslip', label: 'Akses Slip Gaji Saya', defaultTrue: true },
+        { key: 'can_manage_portal_info', label: 'Kelola Pengumuman & Banner' },
+        { key: 'can_manage_hrd_users', label: 'Kelola Akses Pengguna Portal' },
+      ]
+    },
+    {
+      id: 'task_mgmt',
+      title: '2. Sub-Menu Task Management',
+      accent: 'blue',
+      items: [
+        { key: 'tm_assign_tasks', label: 'Beri & Delegasi Tugas' },
+        { key: 'tm_access_all_tasks', label: 'Akses Semua Pekerjaan (Global)' },
+        { key: 'tm_delete_tasks', label: 'Hapus Tugas (Bypass)' },
+        { key: 'tm_helpdesk_viewer', label: 'Sub-Menu Helpdesk IT' },
+        { key: 'tm_monitor_division', label: 'Sub-Menu Pantau Tim Divisi' },
+        { key: 'tm_print_reports', label: 'Sub-Menu Laporan, Cetak & History KPI' },
+        { key: 'tm_view_executive_summary', label: 'Executive Summary Dashboard' },
+        { key: 'tm_manage_system', label: 'Sub-Menu Konfigurasi Sistem TM' },
+        { key: 'cleaningAccess', label: 'Fitur Laporan OB / Cleaning' },
+      ]
+    },
+    {
+      id: 'hrd',
+      title: '3. Modul HRD, Recruitment & HRIS',
+      accent: 'amber',
+      items: [
+        { key: 'has_portal_access', label: 'Akses Utama Menu HRD' },
+        { key: 'can_access_recruitment', label: 'Sub-Menu Recruitment (Pelamar & Bank Data)' },
+        { key: 'can_access_hris', label: 'Sub-Menu HRIS, Payslip & Rekap Absensi' },
+        { key: 'can_create_hrd', label: 'Hak Tambah Data HRD' },
+        { key: 'can_edit_hrd', label: 'Hak Edit & Mutasi Data HRD' },
+        { key: 'can_delete_hrd', label: 'Hak Hapus Data HRD / Payslip' },
+      ]
+    },
+    {
+      id: 'finance',
+      title: '4. Modul Finance & Sub-Menu',
+      accent: 'emerald',
+      items: [
+        { key: 'can_access_finance', label: 'Akses Utama Modul Finance' },
+        { key: 'can_access_finance_dashboard', label: 'Sub-Menu Dashboard Finance' },
+        { key: 'can_access_cashflow', label: 'Sub-Menu Arus Kas (Cashflow)' },
+        { key: 'can_manage_cashflow', label: 'Input / Kelola Arus Kas' },
+        { key: 'can_manage_payroll', label: 'Sub-Menu Payroll Karyawan' },
+        { key: 'can_access_invoice', label: 'Sub-Menu Tagihan (Invoice)' },
+        { key: 'can_manage_finance', label: 'Sub-Menu Cost Control & Kelola Invoice' },
+        { key: 'can_access_finance_report', label: 'Sub-Menu Laporan Komparasi' },
+        { key: 'can_approve_finance', label: 'Sub-Menu Pusat Approval Finance' },
+        { key: 'can_access_finance_settings', label: 'Sub-Menu Pengaturan Keuangan' },
+      ]
+    },
+    {
+      id: 'parkir',
+      title: '5. Modul Parkir & Sub-Menu',
+      accent: 'purple',
+      items: [
+        { key: 'pkr_access_menu', label: 'Akses Utama Modul Parkir' },
+        { key: 'pkr_submit_report', label: 'Sub-Menu Lapor Income Baru' },
+        { key: 'pkr_view_log_harian', label: 'Sub-Menu Ringkasan & Log Laporan' },
+        { key: 'pkr_view_global', label: 'Data Global (Semua Pasar)' },
+        { key: 'pkr_view_chart_daily', label: 'Grafik Trend Harian' },
+        { key: 'pkr_view_chart_shift', label: 'Grafik Sebaran Shift' },
+        { key: 'pkr_view_chart_market', label: 'Grafik Total Semua Pasar' },
+        { key: 'pkr_view_chart_monthly', label: 'Grafik 12 Bulan' },
+        { key: 'pkr_view_qty', label: 'Tampilkan Data Quantity (Unit)' },
+        { key: 'pkr_access_setting', label: 'Sub-Menu Setting Markup' },
+        { key: 'pkr_view_markup', label: 'Tampilkan Data Termarkup' },
+      ]
+    }
+  ];
 
   useEffect(() => {
     refreshUserData();
@@ -409,7 +541,7 @@ const PortalHome = () => {
 
     const session = JSON.parse(localStorage.getItem('syntegra_user_session'));
 
-    if (session?.role === 'admin') fetchUsers();
+    if (session?.role === 'admin' || session?.can_manage_hrd_users === true) fetchUsers();
 
     const dateOptions = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
     setCurrentDate(new Date().toLocaleDateString('id-ID', dateOptions));
@@ -625,68 +757,248 @@ const PortalHome = () => {
     if (!error) fetchMarkets();
   };
 
-  // Fungsi mengambil notifikasi
+  // Helper: Cek apakah tipe notifikasi diizinkan oleh toggle preferensi user
+  const isNotifTypeAllowed = (notifType) => {
+    if (notifType === 'mail') return menuNotifPrefs.mail !== false;
+    if (notifType === 'applicant' || notifType === 'hrd') return menuNotifPrefs.hrd !== false;
+    if (notifType === 'payslip') return menuNotifPrefs.payslip !== false;
+    if (notifType === 'finance') return menuNotifPrefs.finance !== false;
+    return menuNotifPrefs.task !== false;
+  };
+
+  // Helper: Bunyikan suara + tampilkan Pop-up Browser/HP
+  const triggerLocalAlert = (title, body, notifType = 'task') => {
+    if (!isNotifTypeAllowed(notifType)) return;
+    const notifSound = new Audio('/Notif_suara.mp3');
+    notifSound.play().catch(() => {});
+
+    if ("Notification" in window && Notification.permission === "granted") {
+      new Notification(title, {
+        body,
+        icon: '/Logo_apps.png',
+        badge: '/Logo_apps.png',
+        vibrate: [200, 100, 200]
+      });
+    }
+  };
+
+  // Fungsi mengambil notifikasi dari Supabase
   const fetchNotifications = async () => {
     if (!user?.id) return;
     const { data, error } = await supabase
       .from('notifications')
       .select('*')
       .eq('userId', user.id)
-      .order('id', { ascending: false });
+      .order('id', { ascending: false })
+      .limit(60);
 
     if (data && !error) {
       setNotifications(data);
     }
   };
 
-  // Effect untuk Realtime & Pop-up Browser
+  // ENGINE PENGINGAT DEADLINE TUGAS:
+  // 1) Selama 3 hari sebelum deadline (H-3 s/d H-0), muncul 3x sehari: 09:00, 13:00, 15:00
+  // 2) Mendekati jam deadline (minimal 2 jam sebelum deadline), muncul notifikasi URGENT
+  const checkTaskDeadlineReminders = async () => {
+    if (!user?.id || menuNotifPrefs.task === false) return;
+    try {
+      const { data: allTasks } = await supabase
+        .from('initial_tasks')
+        .select('id, title, assignedTo, status, dueDate')
+        .neq('status', 'done')
+        .neq('status', 'laporan-cleaning');
+
+      if (!allTasks || allTasks.length === 0) return;
+
+      const now = new Date();
+      const nowMs = now.getTime();
+      const pad = (n) => String(n).padStart(2, '0');
+      const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const currentHour = now.getHours();
+      const timeLabel = `${pad(currentHour)}:${pad(now.getMinutes())}`;
+
+      // Tentukan slot jadwal harian yang sudah terlewati hari ini (09:00, 13:00, 15:00)
+      let activeSlot = null;
+      if (currentHour >= 15) activeSlot = '15';
+      else if (currentHour >= 13) activeSlot = '13';
+      else if (currentHour >= 9) activeSlot = '09';
+
+      const storageKey = `syntegra_deadline_rem_${user.id}`;
+      let sentLog = {};
+      try { sentLog = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch { sentLog = {}; }
+
+      // Bersihkan log lama selain hari ini / H-2 jam aktif
+      const newNotifsToInsert = [];
+
+      allTasks.forEach(task => {
+        if (!task.dueDate) return;
+        let assignees = [];
+        try {
+          assignees = typeof task.assignedTo === 'string' ? JSON.parse(task.assignedTo) : task.assignedTo;
+        } catch {
+          assignees = [task.assignedTo];
+        }
+        if (!Array.isArray(assignees)) assignees = [assignees];
+        if (!assignees.map(String).includes(String(user.id))) return;
+
+        const dueObj = new Date(task.dueDate);
+        if (isNaN(dueObj.getTime())) return;
+
+        const diffMs = dueObj.getTime() - nowMs;
+        if (diffMs <= 0) return; // Sudah lewat deadline
+
+        const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const startDue = new Date(dueObj.getFullYear(), dueObj.getMonth(), dueObj.getDate()).getTime();
+        const diffDays = Math.round((startDue - startToday) / (1000 * 60 * 60 * 24));
+
+        // ATURAN 1: 2 Jam Sebelum Jam Deadline (Prioritas Urgent)
+        if (diffMs <= 2 * 60 * 60 * 1000) {
+          const urgentKey = `2h_${task.id}_${task.dueDate}`;
+          if (!sentLog[urgentKey]) {
+            const minsLeft = Math.max(1, Math.round(diffMs / 60000));
+            const timeText = minsLeft >= 60 ? `${Math.floor(minsLeft / 60)} jam ${minsLeft % 60} menit` : `${minsLeft} menit`;
+            newNotifsToInsert.push({
+              userId: user.id,
+              type: 'deadline',
+              message: `🚨 URGENT DEADLINE (${timeText} lagi): Tugas "${task.title}" segera berakhir!`,
+              read_status: false,
+              time: timeLabel,
+              taskId: task.id
+            });
+            sentLog[urgentKey] = true;
+          }
+        }
+
+        // ATURAN 2: Selama 3 Hari Sebelum Deadline (H-3 s/d H-0), 3x Sehari (09:00, 13:00, 15:00)
+        if (activeSlot && diffDays >= 0 && diffDays <= 3) {
+          const slotKey = `d_${todayKey}_${activeSlot}_${task.id}`;
+          if (!sentLog[slotKey]) {
+            const dayText = diffDays === 0 ? 'HARI INI' : `${diffDays} hari lagi`;
+            newNotifsToInsert.push({
+              userId: user.id,
+              type: 'deadline',
+              message: `⏰ Pengingat ${activeSlot}:00 — Tugas "${task.title}" mendekati deadline (${dayText})!`,
+              read_status: false,
+              time: timeLabel,
+              taskId: task.id
+            });
+            sentLog[slotKey] = true;
+          }
+        }
+      });
+
+      if (newNotifsToInsert.length > 0) {
+        localStorage.setItem(storageKey, JSON.stringify(sentLog));
+        await supabase.from('notifications').insert(newNotifsToInsert);
+        fetchNotifications();
+      }
+    } catch (err) {
+      console.warn("Cek deadline dilewati:", err);
+    }
+  };
+
+  // Effect Realtime: Notifikasi Umum + Pelamar Baru + Polling + Pengingat Deadline
   useEffect(() => {
     if (!user?.id) return;
     fetchNotifications();
+    checkTaskDeadlineReminders();
 
     const notifChannel = supabase
-      .channel('portal-realtime-notifs')
+      .channel(`portal-realtime-notifs-${user.id}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
-        // Hanya proses jika notifikasi ditujukan untuk user yang sedang login
         if (String(payload.new.userId) === String(user.id)) {
           fetchNotifications();
-
-          // 1. Putar Suara
-          const notifSound = new Audio('/Notif_suara.mp3');
-          notifSound.play().catch(e => console.log("Suara standby menunggu interaksi user"));
-
-          // 2. Munculkan Pop-up Browser/Status Bar HP
-          if ("Notification" in window && Notification.permission === "granted") {
-            const notifTitle = payload.new.type === 'chat' ? "Pesan Baru" : "Notifikasi Sistem";
-            new Notification(notifTitle, {
-              body: payload.new.message,
-              icon: '/Logo_apps.png',
-              badge: '/Logo_apps.png',
-              vibrate: [200, 100, 200]
-            });
-          }
+          const titleMap = {
+            mail: 'Pesan Internal Baru',
+            chat: 'Chat Tugas Baru',
+            task: 'Tugas Baru Masuk',
+            deadline: 'Pengingat Deadline Tugas',
+            applicant: 'Pelamar Baru Masuk',
+            hrd: 'Info HRD / Rekrutmen',
+            payslip: 'Slip Gaji Tersedia'
+          };
+          triggerLocalAlert(titleMap[payload.new.type] || 'Notifikasi Sistem', payload.new.message, payload.new.type);
         }
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications' }, () => fetchNotifications())
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'notifications' }, () => fetchNotifications())
       .subscribe();
 
+    // Listener Realtime Pelamar Baru (khusus akun Admin / HRD / Recruitment)
+    const canSeeApplicants = user.role === 'admin' || user.can_access_recruitment === true || user.has_portal_access === true;
+    let applicantChannel = null;
+
+    if (canSeeApplicants) {
+      applicantChannel = supabase
+        .channel(`portal-realtime-applicants-${user.id}`)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'candidates' }, async (payload) => {
+          const cand = payload.new;
+          if (!cand || (cand.status && cand.status !== 'PENDING')) return;
+
+          const dedupKey = `cand_seen_${user.id}_${cand.id}`;
+          if (localStorage.getItem(dedupKey)) return;
+          localStorage.setItem(dedupKey, '1');
+
+          const msg = `👤 Pelamar Baru: ${cand.nama_lengkap || 'Kandidat Baru'} (${cand.posisi_jabatan || cand.bidang_jasa || 'Umum'})`;
+          const timeNow = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+
+          // Cek dulu agar tidak duplikat jika SQL Trigger sudah memasukkan notifikasi
+          const { data: exist } = await supabase
+            .from('notifications')
+            .select('id')
+            .eq('userId', user.id)
+            .eq('type', 'applicant')
+            .ilike('message', `%${cand.nama_lengkap || ''}%`)
+            .limit(1);
+
+          if (!exist || exist.length === 0) {
+            await supabase.from('notifications').insert([{
+              userId: user.id,
+              type: 'applicant',
+              message: msg,
+              read_status: false,
+              time: timeNow
+            }]);
+          }
+          fetchNotifications();
+        })
+        .subscribe();
+    }
+
+    // Cek ulang notifikasi & jadwal deadline setiap 1 menit (60 detik)
+    const reminderInterval = setInterval(() => {
+      fetchNotifications();
+      checkTaskDeadlineReminders();
+    }, 60000);
+
     return () => {
       supabase.removeChannel(notifChannel);
+      if (applicantChannel) supabase.removeChannel(applicantChannel);
+      clearInterval(reminderInterval);
     };
-  }, [user]);
+  }, [user?.id, menuNotifPrefs]);
+
+  // Hitung badge unread per menu utama untuk ditampilkan di kartu Portal Home
+  const unreadTaskCount = notifications.filter(n => !n.read_status && ['task', 'chat', 'deadline', 'system'].includes(n.type)).length;
+  const unreadMailCount = notifications.filter(n => !n.read_status && n.type === 'mail').length;
+  const unreadHrdCount = notifications.filter(n => !n.read_status && ['applicant', 'hrd'].includes(n.type)).length;
 
   const handleReadNotification = async (notif) => {
     try {
-      // Tandai sudah dibaca di database
       await supabase.from('notifications').update({ read_status: true }).eq('id', notif.id);
-      fetchNotifications();
-      
-      setIsNotifOpen(false); // Tutup dropdown
+      setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, read_status: true } : n));
+      setIsNotifOpen(false);
 
-      // Arahkan otomatis ke halaman yang sesuai
-      if (notif.type === 'chat') {
+      // Routing tepat sesuai tipe notifikasi
+      if (notif.type === 'mail') {
         navigate('/communication');
+      } else if (notif.type === 'applicant' || notif.type === 'hrd') {
+        navigate('/recruitment-admin');
+      } else if (notif.type === 'payslip') {
+        setShowMyPayslipsModal(true);
+      } else if (notif.type === 'finance') {
+        navigate('/finance');
       } else if (notif.taskId) {
         navigate(`/TaskManagement?taskId=${notif.taskId}`);
       } else {
@@ -699,9 +1011,8 @@ const PortalHome = () => {
 
   const handleReadAllNotifs = async () => {
     try {
-      // Tandai semua notifikasi milik user ini sebagai terbaca
       await supabase.from('notifications').update({ read_status: true }).eq('userId', user.id);
-      fetchNotifications();
+      setNotifications(prev => prev.map(n => ({ ...n, read_status: true })));
     } catch (err) {
       console.error("Gagal membersihkan notifikasi:", err);
     }
@@ -766,8 +1077,18 @@ const PortalHome = () => {
                     ) : (
                       notifications.map(notif => (
                         <div key={notif.id} onClick={() => handleReadNotification(notif)} className={`p-4 border-b border-slate-50 cursor-pointer flex gap-3 hover:bg-slate-50 transition-colors ${!notif.read_status ? 'bg-blue-50/10' : ''}`}>
-                          <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 border-white shadow-sm ${notif.type === 'chat' ? 'bg-blue-100 text-blue-600' : 'bg-emerald-100 text-emerald-600'}`}>
-                            {notif.type === 'chat' ? <MessageSquare size={16} /> : <CheckSquare size={16} />}
+                          <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 border-white shadow-sm ${
+                            notif.type === 'mail' ? 'bg-indigo-100 text-indigo-600'
+                            : notif.type === 'chat' ? 'bg-blue-100 text-blue-600'
+                            : notif.type === 'deadline' ? 'bg-red-100 text-red-600'
+                            : (notif.type === 'applicant' || notif.type === 'hrd') ? 'bg-amber-100 text-amber-700'
+                            : 'bg-emerald-100 text-emerald-600'
+                          }`}>
+                            {notif.type === 'mail' ? <Mail size={16} />
+                              : notif.type === 'chat' ? <MessageSquare size={16} />
+                              : notif.type === 'deadline' ? <ShieldAlert size={16} />
+                              : (notif.type === 'applicant' || notif.type === 'hrd') ? <Users size={16} />
+                              : <CheckSquare size={16} />}
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className={`text-xs leading-snug line-clamp-2 ${!notif.read_status ? 'font-black text-slate-800' : 'font-medium text-slate-600'}`}>{notif.message}</p>
@@ -970,7 +1291,14 @@ const PortalHome = () => {
                 <span className="hidden md:inline">{menuNotifPrefs.task ? 'Notif Aktif' : 'Notif Mati'}</span>
               </button>
             </div>
-            <h3 className="text-lg font-black text-slate-900 mb-1">Task Management</h3>
+            <h3 className="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+              Task Management
+              {unreadTaskCount > 0 && (
+                <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                  {unreadTaskCount} Baru
+                </span>
+              )}
+            </h3>
             <p className="text-slate-500 text-xs md:text-sm leading-relaxed mb-6 flex-1">Kelola dan pantau seluruh laporan target kinerja divisi operasional harian.</p>
             <span className="font-bold text-xs text-amber-600 group-hover:underline mt-auto">Buka Dashboard &rarr;</span>
           </div>
@@ -991,7 +1319,14 @@ const PortalHome = () => {
                 <span className="hidden md:inline">{menuNotifPrefs.mail ? 'Notif Aktif' : 'Notif Mati'}</span>
               </button>
             </div>
-            <h3 className="text-lg font-black text-slate-900 mb-1">Pesan Internal (Mail)</h3>
+            <h3 className="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+              Pesan Internal (Mail)
+              {unreadMailCount > 0 && (
+                <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                  {unreadMailCount} Pesan
+                </span>
+              )}
+            </h3>
             <p className="text-slate-500 text-xs md:text-sm leading-relaxed mb-6 flex-1">Kirim instruksi, koordinasi dengan divisi lain, dan tautkan langsung laporan tugas Anda ke dalam pesan.</p>
             <span className="font-bold text-xs text-indigo-600 group-hover:underline mt-auto">Buka Kotak Masuk &rarr;</span>
           </div>
@@ -1054,7 +1389,14 @@ const PortalHome = () => {
                   <span className="hidden md:inline">{menuNotifPrefs.hrd ? 'Notif Aktif' : 'Notif Mati'}</span>
                 </button>
               </div>
-              <h3 className="text-lg font-black text-slate-900 mb-1">Menu HRD</h3>
+              <h3 className="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+                Menu HRD
+                {unreadHrdCount > 0 && (
+                  <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                    {unreadHrdCount} Baru
+                  </span>
+                )}
+              </h3>
               <p className="text-slate-500 text-xs md:text-sm leading-relaxed mb-6 flex-1">Database screening pelamar, kuesioner fisik, uji kompetensi, dan plotting penempatan.</p>
               <span className="font-bold text-xs text-amber-600 group-hover:underline mt-auto">Masuk Modul HRD &rarr;</span>
             </div>
@@ -1079,8 +1421,12 @@ const PortalHome = () => {
 
       {/* MODAL SETTINGS & AKSES */}
       {isSettingsModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white border border-slate-200 w-full max-w-2xl max-h-[85vh] rounded-[2.5rem] flex flex-col shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 md:p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in">
+          <div className={`bg-white border border-slate-200 w-full rounded-[2rem] md:rounded-[2.5rem] flex flex-col shadow-2xl overflow-hidden transition-all duration-300 ${
+            activeSettingsTab === 'access'
+              ? 'max-w-2xl md:max-w-[96vw] max-h-[88vh] md:h-[92vh] md:max-h-[92vh]'
+              : 'max-w-2xl max-h-[85vh]'
+          }`}>
             <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50">
               <div>
                 <h3 className="text-lg font-black text-slate-900 tracking-tight">PENGATURAN KONTROL PORTAL</h3>
@@ -1158,193 +1504,246 @@ const PortalHome = () => {
                 </div>
               )}
 
-              {activeSettingsTab === 'access' && (user?.role === 'admin' || user?.can_manage_hrd_users === true) && (
-                <div className="space-y-4">
-                  <div className="relative mb-4">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16}/>
-                    <input type="text" placeholder="Ketik nama karyawan untuk mencari..." onChange={(e) => setSearch(e.target.value)} className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2.5 pl-10 pr-4 focus:outline-none focus:border-amber-500 text-xs md:text-sm"/>
-                  </div>
-                  <div className="space-y-2">
-                    {allUsers.filter(u => u.name.toLowerCase().includes(search.toLowerCase())).map(u => (
-                      <div key={u.id} className="flex flex-col p-4 bg-slate-50 hover:bg-slate-100/70 rounded-2xl border border-slate-200 transition-all gap-3">
-                        <div className="flex sm:items-center justify-between">
-                            <div>
-                              <p className="font-black text-xs md:text-sm text-slate-900">{u.name}</p>
-                              <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider">{u.role} • {u.division || 'Umum'} • NIK: {u.nik || '-'}</p>
-                            </div>
+              {activeSettingsTab === 'access' && (user?.role === 'admin' || user?.can_manage_hrd_users === true) && (() => {
+                const divisionOptions = [...new Set(allUsers.map(u => u.division).filter(Boolean))].sort();
+                const filteredAccessUsers = allUsers.filter(u => {
+                  const q = search.trim().toLowerCase();
+                  const matchText = !q ||
+                    (u.name || '').toLowerCase().includes(q) ||
+                    (u.nik || '').toLowerCase().includes(q) ||
+                    (u.division || '').toLowerCase().includes(q);
+                  const matchDiv = !accessDivFilter || u.division === accessDivFilter;
+                  return matchText && matchDiv;
+                });
+
+                const activeUser =
+                  filteredAccessUsers.find(u => String(u.id) === String(selectedAccessUserId)) ||
+                  allUsers.find(u => String(u.id) === String(selectedAccessUserId)) ||
+                  filteredAccessUsers[0] ||
+                  null;
+
+                const isPermChecked = (targetU, item) =>
+                  item.defaultTrue ? targetU[item.key] !== false : Boolean(targetU[item.key]);
+
+                const accentStyles = {
+                  slate: { border: 'border-slate-200', header: 'bg-slate-900 text-white', badge: 'bg-white/15 text-white', check: 'accent-slate-900' },
+                  blue: { border: 'border-blue-200', header: 'bg-blue-600 text-white', badge: 'bg-white/20 text-white', check: 'accent-blue-600' },
+                  amber: { border: 'border-amber-200', header: 'bg-amber-500 text-slate-950', badge: 'bg-slate-950/15 text-slate-950', check: 'accent-amber-600' },
+                  emerald: { border: 'border-emerald-200', header: 'bg-emerald-600 text-white', badge: 'bg-white/20 text-white', check: 'accent-emerald-600' },
+                  purple: { border: 'border-purple-200', header: 'bg-purple-600 text-white', badge: 'bg-white/20 text-white', check: 'accent-purple-600' }
+                };
+
+                return (
+                  <div className="h-full">
+                    {/* ========================================================= */}
+                    {/* 1. TAMPILAN KHUSUS LAPTOP / DESKTOP (1 HALAMAN PENUH)     */}
+                    {/* ========================================================= */}
+                    <div className="hidden md:grid md:grid-cols-12 gap-5 h-full min-h-[68vh]">
+                      {/* PANEL KIRI: DAFTAR KARYAWAN */}
+                      <div className="col-span-3 border border-slate-200 rounded-2xl bg-slate-50/70 flex flex-col overflow-hidden">
+                        <div className="p-3.5 bg-white border-b border-slate-200 space-y-2.5 shrink-0">
+                          <div className="relative">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14}/>
+                            <input
+                              type="text"
+                              value={search}
+                              onChange={(e) => setSearch(e.target.value)}
+                              placeholder="Cari nama / NIK..."
+                              className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 pl-9 pr-3 focus:outline-none focus:border-amber-500 text-xs font-bold"
+                            />
+                          </div>
+                          <select
+                            value={accessDivFilter}
+                            onChange={(e) => setAccessDivFilter(e.target.value)}
+                            className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold text-slate-700 focus:outline-none focus:border-amber-500 cursor-pointer"
+                          >
+                            <option value="">Semua Divisi ({allUsers.length} Akun)</option>
+                            {divisionOptions.map(div => <option key={div} value={div}>{div}</option>)}
+                          </select>
                         </div>
-                        <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2">
-                             
-                             {/* TAMBAHAN MENU HITUNG PASAR */}
-                             <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Akses Operasional Lapangan</div>
-                             {/* <label className="flex items-center gap-2 cursor-pointer bg-purple-50/50 px-2 py-1.5 rounded-lg border border-purple-200">
-                                <input type="checkbox" checked={u.can_access_market_counter || false} onChange={(e) => updatePermission(u.id, 'can_access_market_counter', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-800">Akses Hitung Parkir Pasar</span>
-                             </label> */}
-                             <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
 
-                             {/* --- KUSTOMISASI AKSES MENU DASAR --- */}
-                             <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-800 uppercase tracking-widest">Akses Menu Dasar (Umum)</div>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">
-                                <input type="checkbox" checked={u.can_access_task !== false} onChange={(e) => updatePermission(u.id, 'can_access_task', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Task Management</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">
-                                <input type="checkbox" checked={u.can_access_mail !== false} onChange={(e) => updatePermission(u.id, 'can_access_mail', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Pesan Internal</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">
-                                <input type="checkbox" checked={u.can_access_payslip !== false} onChange={(e) => updatePermission(u.id, 'can_access_payslip', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Slip Gaji</span>
-                             </label>
-
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-purple-600 uppercase tracking-widest">Akses Modul Parkir Dasar</div>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-purple-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_access_menu || false} onChange={(e) => updatePermission(u.id, 'pkr_access_menu', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Menu Parkir</span>
-                             </label>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-purple-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_submit_report || false} onChange={(e) => updatePermission(u.id, 'pkr_submit_report', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Input Data Laporan</span>
-                             </label>
-
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-indigo-500 uppercase tracking-widest mt-2">Akses Tampilan Grafik & Log</div>
-                             
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_log_harian || false} onChange={(e) => updatePermission(u.id, 'pkr_view_log_harian', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Ringkasan & Log Laporan</span>
-                             </label>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-purple-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_global || false} onChange={(e) => updatePermission(u.id, 'pkr_view_global', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Data Global (Semua Pasar)</span>
-                             </label>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_daily || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_daily', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik Trend Harian</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_shift || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_shift', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik Sebaran Shift</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_market || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_market', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik Total Semua Pasar</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_monthly || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_monthly', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik 12 Bulan</span>
-                             </label>
-                             
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-emerald-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_qty || false} onChange={(e) => updatePermission(u.id, 'pkr_view_qty', e.target.checked)} className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Tampilkan Data Quantity</span>
-                             </label>
-
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-rose-500 uppercase tracking-widest mt-2">Akses Fitur Markup Income</div>
-                             <label className="flex items-center gap-2 cursor-pointer bg-rose-50/50 px-2 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-100 transition-colors">
-                                <input type="checkbox" checked={u.pkr_access_setting || false} onChange={(e) => updatePermission(u.id, 'pkr_access_setting', e.target.checked)} className="w-3.5 h-3.5 text-rose-600 rounded border-rose-300"/>
-                                <span className="text-[10px] font-bold text-slate-800">Akses Menu Setting Markup</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-rose-50/50 px-2 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-100 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_markup || false} onChange={(e) => updatePermission(u.id, 'pkr_view_markup', e.target.checked)} className="w-3.5 h-3.5 text-rose-600 rounded border-rose-300"/>
-                                <span className="text-[10px] font-bold text-slate-800">Tampilkan Data Termarkup</span>
-                             </label>
-                              <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-
-                              <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Akses Sub-Menu HRD</div>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.has_portal_access || false} onChange={(e) => updatePermission(u.id, 'has_portal_access', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses HRD</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_create_hrd || false} onChange={(e) => updatePermission(u.id, 'can_create_hrd', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Buat Data</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_edit_hrd || false} onChange={(e) => updatePermission(u.id, 'can_edit_hrd', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Edit Data</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_delete_hrd || false} onChange={(e) => updatePermission(u.id, 'can_delete_hrd', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Hapus Data</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_hrd_users || false} onChange={(e) => updatePermission(u.id, 'can_manage_hrd_users', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Akses Management Users</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_portal_info || false} onChange={(e) => updatePermission(u.id, 'can_manage_portal_info', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Info</span>
-                             </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_recruitment || false} onChange={(e) => updatePermission(u.id, 'can_access_recruitment', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Recruitment</span>
-                              </label>
-
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_hris || false} onChange={(e) => updatePermission(u.id, 'can_access_hris', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu HRIS</span>
-                              </label>
-
-                              <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-                              <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Akses Sub-Menu Finance</div>
-
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance_dashboard || false} onChange={(e) => updatePermission(u.id, 'can_access_finance_dashboard', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Dashboard</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance || false} onChange={(e) => updatePermission(u.id, 'can_access_finance', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Modul</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_cashflow || false} onChange={(e) => updatePermission(u.id, 'can_manage_cashflow', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Arus Kas</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_payroll || false} onChange={(e) => updatePermission(u.id, 'can_manage_payroll', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Payroll</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_finance || false} onChange={(e) => updatePermission(u.id, 'can_manage_finance', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Invoice</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_approve_finance || false} onChange={(e) => updatePermission(u.id, 'can_approve_finance', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Hak Approval</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_cashflow || false} onChange={(e) => updatePermission(u.id, 'can_access_cashflow', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Arus Kas</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_invoice || false} onChange={(e) => updatePermission(u.id, 'can_access_invoice', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Invoice</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance_report || false} onChange={(e) => updatePermission(u.id, 'can_access_finance_report', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Laporan</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance_settings || false} onChange={(e) => updatePermission(u.id, 'can_access_finance_settings', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Setting</span>
-                              </label>
+                        <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1.5">
+                          {filteredAccessUsers.length === 0 ? (
+                            <p className="text-center py-8 text-xs font-bold text-slate-400">Karyawan tidak ditemukan.</p>
+                          ) : (
+                            filteredAccessUsers.map(u => {
+                              const isSelected = activeUser && String(activeUser.id) === String(u.id);
+                              return (
+                                <button
+                                  key={u.id}
+                                  type="button"
+                                  onClick={() => setSelectedAccessUserId(u.id)}
+                                  className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                                    isSelected
+                                      ? 'bg-slate-900 text-white border-slate-900 shadow-md'
+                                      : 'bg-white text-slate-800 border-slate-200 hover:border-amber-400 hover:bg-amber-50/30'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-black text-xs truncate">{u.name}</p>
+                                    <p className={`text-[9px] font-bold uppercase tracking-wider truncate mt-0.5 ${isSelected ? 'text-amber-300' : 'text-slate-400'}`}>
+                                      {u.role} • {u.division || 'Umum'}
+                                    </p>
+                                    <p className={`text-[9px] font-semibold truncate ${isSelected ? 'text-slate-300' : 'text-slate-400'}`}>
+                                      NIK: {u.nik || '-'}
+                                    </p>
+                                  </div>
+                                  {isSelected && <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>}
+                                </button>
+                              );
+                            })
+                          )}
                         </div>
                       </div>
-                    ))}
-                    {allUsers.filter(u => u.name.toLowerCase().includes(search.toLowerCase())).length === 0 && (
-                      <div className="text-center py-6 text-slate-400 text-xs">Karyawan tidak ditemukan.</div>
-                    )}
+
+                      {/* PANEL KANAN: MATRIKS SEMUA MENU & SUB-MENU DALAM 1 HALAMAN */}
+                      <div className="col-span-9 flex flex-col overflow-hidden">
+                        {!activeUser ? (
+                          <div className="flex-1 flex items-center justify-center border-2 border-dashed border-slate-200 rounded-2xl text-slate-400 text-sm font-bold">
+                            Pilih karyawan di sebelah kiri untuk mengatur hak aksesnya.
+                          </div>
+                        ) : (
+                          <>
+                            {/* HEADER KARYAWAN TERPILIH */}
+                            <div className="bg-slate-950 text-white px-5 py-3.5 rounded-2xl mb-4 flex items-center justify-between gap-4 shrink-0">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2.5">
+                                  <h4 className="font-black text-base truncate">{activeUser.name}</h4>
+                                  <span className="bg-amber-400 text-slate-950 text-[10px] font-black uppercase px-2 py-0.5 rounded-md">
+                                    {activeUser.role}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
+                                  NIK: {activeUser.nik || '-'} • Divisi: {activeUser.division || 'Umum'} • Jabatan: {activeUser.position || '-'}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {savingAccessUserId === activeUser.id ? (
+                                  <span className="text-[10px] font-black text-amber-300 bg-white/10 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                                    <RefreshCw size={12} className="animate-spin"/> Menyimpan...
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-black text-emerald-400 bg-emerald-500/15 border border-emerald-400/30 px-3 py-1.5 rounded-xl">
+                                    Otomatis Tersimpan
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* GRID 1 HALAMAN: SEMUA 5 MODUL & SUB-MENU */}
+                            <div className="flex-1 overflow-y-auto custom-scrollbar pr-1">
+                              <div className="grid grid-cols-2 xl:grid-cols-3 gap-3.5 pb-4">
+                                {ACCESS_MODULES.map(mod => {
+                                  const st = accentStyles[mod.accent];
+                                  const checkedCount = mod.items.filter(it => isPermChecked(activeUser, it)).length;
+                                  const allChecked = checkedCount === mod.items.length;
+
+                                  return (
+                                    <div key={mod.id} className={`border ${st.border} rounded-2xl overflow-hidden bg-white shadow-xs flex flex-col`}>
+                                      <div className={`${st.header} px-3.5 py-2.5 flex items-center justify-between gap-2`}>
+                                        <div className="min-w-0">
+                                          <p className="font-black text-[11px] uppercase tracking-wider truncate">{mod.title}</p>
+                                          <span className="text-[9px] opacity-85 font-bold">{checkedCount}/{mod.items.length} Aktif</span>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const payload = {};
+                                            mod.items.forEach(it => { payload[it.key] = !allChecked; });
+                                            updateBulkPermissions(activeUser.id, payload);
+                                          }}
+                                          className={`${st.badge} px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider hover:opacity-80 transition shrink-0 cursor-pointer`}
+                                        >
+                                          {allChecked ? 'Matikan Semua' : 'Pilih Semua'}
+                                        </button>
+                                      </div>
+
+                                      <div className="p-2.5 space-y-1.5 flex-1 bg-slate-50/40">
+                                        {mod.items.map(item => {
+                                          const checked = isPermChecked(activeUser, item);
+                                          return (
+                                            <label
+                                              key={item.key}
+                                              className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl border cursor-pointer transition-all ${
+                                                checked
+                                                  ? 'bg-white border-slate-300 shadow-2xs'
+                                                  : 'bg-slate-50/60 border-transparent hover:bg-white hover:border-slate-200'
+                                              }`}
+                                            >
+                                              <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={(e) => updatePermission(activeUser.id, item.key, e.target.checked)}
+                                                className={`w-3.5 h-3.5 rounded shrink-0 cursor-pointer ${st.check}`}
+                                              />
+                                              <span className={`text-[11px] leading-tight ${checked ? 'font-bold text-slate-900' : 'font-medium text-slate-500'}`}>
+                                                {item.label}
+                                              </span>
+                                            </label>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* ========================================================= */}
+                    {/* 2. TAMPILAN KHUSUS HP / MOBILE (TETAP SAMA SEPERTI AWAL)  */}
+                    {/* ========================================================= */}
+                    <div className="md:hidden space-y-4">
+                      <div className="relative mb-4">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16}/>
+                        <input
+                          type="text"
+                          value={search}
+                          placeholder="Ketik nama karyawan untuk mencari..."
+                          onChange={(e) => setSearch(e.target.value)}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2.5 pl-10 pr-4 focus:outline-none focus:border-amber-500 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-3">
+                        {filteredAccessUsers.map(u => (
+                          <div key={u.id} className="flex flex-col p-4 bg-slate-50 rounded-2xl border border-slate-200 gap-3">
+                            <div>
+                              <p className="font-black text-xs text-slate-900">{u.name}</p>
+                              <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider">{u.role} • {u.division || 'Umum'} • NIK: {u.nik || '-'}</p>
+                            </div>
+                            <div className="space-y-3">
+                              {ACCESS_MODULES.map(mod => (
+                                <div key={mod.id} className="pt-2 border-t border-slate-200 first:border-t-0 first:pt-0">
+                                  <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1.5">{mod.title}</p>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    {mod.items.map(item => (
+                                      <label key={item.key} className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
+                                        <input
+                                          type="checkbox"
+                                          checked={isPermChecked(u, item)}
+                                          onChange={(e) => updatePermission(u.id, item.key, e.target.checked)}
+                                          className="w-3.5 h-3.5 rounded shrink-0"
+                                        />
+                                        <span className="text-[10px] font-bold text-slate-700 leading-tight">{item.label}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                        {filteredAccessUsers.length === 0 && (
+                          <div className="text-center py-6 text-slate-400 text-xs">Karyawan tidak ditemukan.</div>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         </div>

@@ -1564,7 +1564,7 @@ export default function TaskManagement() {
         .eq('userId', currentUser.id)
         .order('id', { ascending: false });
         
-      if (data) setNotifications(data.map(n => ({...n, read: false})));
+      if (data) setNotifications(data.map(n => ({ ...n, read: Boolean(n.read_status) })));
     } catch (error) {
       console.error("Gagal menarik notifikasi:", error);
     }
@@ -1607,15 +1607,107 @@ export default function TaskManagement() {
       })
       .subscribe();
 
+    // Pengingat Deadline Otomatis: 3x sehari (09:00, 13:00, 15:00) selama H-3 s/d H-0 + 2 jam sebelum deadline
+    const runTaskDeadlineCheck = async () => {
+      try {
+        const { data: openTasks } = await supabase
+          .from('initial_tasks')
+          .select('id, title, assignedTo, status, dueDate')
+          .neq('status', 'done')
+          .neq('status', 'laporan-cleaning');
+
+        if (!openTasks || openTasks.length === 0) return;
+
+        const now = new Date();
+        const nowMs = now.getTime();
+        const pad = (n) => String(n).padStart(2, '0');
+        const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        const h = now.getHours();
+        const timeLabel = `${pad(h)}:${pad(now.getMinutes())}`;
+
+        let activeSlot = null;
+        if (h >= 15) activeSlot = '15';
+        else if (h >= 13) activeSlot = '13';
+        else if (h >= 9) activeSlot = '09';
+
+        const storageKey = `syntegra_deadline_rem_${currentUser.id}`;
+        let sentLog = {};
+        try { sentLog = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch { sentLog = {}; }
+
+        const toInsert = [];
+        openTasks.forEach(task => {
+          if (!task.dueDate) return;
+          const assignees = getAssigneesArray(task.assignedTo).map(String);
+          if (!assignees.includes(String(currentUser.id))) return;
+
+          const dueObj = new Date(task.dueDate);
+          if (isNaN(dueObj.getTime())) return;
+
+          const diffMs = dueObj.getTime() - nowMs;
+          if (diffMs <= 0) return;
+
+          const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+          const startDue = new Date(dueObj.getFullYear(), dueObj.getMonth(), dueObj.getDate()).getTime();
+          const diffDays = Math.round((startDue - startToday) / (1000 * 60 * 60 * 24));
+
+          if (diffMs <= 2 * 60 * 60 * 1000) {
+            const urgentKey = `2h_${task.id}_${task.dueDate}`;
+            if (!sentLog[urgentKey]) {
+              const minsLeft = Math.max(1, Math.round(diffMs / 60000));
+              const timeText = minsLeft >= 60 ? `${Math.floor(minsLeft / 60)} jam ${minsLeft % 60} menit` : `${minsLeft} menit`;
+              toInsert.push({
+                userId: currentUser.id,
+                type: 'deadline',
+                message: `🚨 URGENT DEADLINE (${timeText} lagi): Tugas "${task.title}" segera berakhir!`,
+                read_status: false,
+                time: timeLabel,
+                taskId: task.id
+              });
+              sentLog[urgentKey] = true;
+            }
+          }
+
+          if (activeSlot && diffDays >= 0 && diffDays <= 3) {
+            const slotKey = `d_${todayKey}_${activeSlot}_${task.id}`;
+            if (!sentLog[slotKey]) {
+              const dayText = diffDays === 0 ? 'HARI INI' : `${diffDays} hari lagi`;
+              toInsert.push({
+                userId: currentUser.id,
+                type: 'deadline',
+                message: `⏰ Pengingat ${activeSlot}:00 — Tugas "${task.title}" mendekati deadline (${dayText})!`,
+                read_status: false,
+                time: timeLabel,
+                taskId: task.id
+              });
+              sentLog[slotKey] = true;
+            }
+          }
+        });
+
+        if (toInsert.length > 0) {
+          localStorage.setItem(storageKey, JSON.stringify(sentLog));
+          await supabase.from('notifications').insert(toInsert);
+          fetchNotifications();
+        }
+      } catch (e) {}
+    };
+
+    runTaskDeadlineCheck();
+
     const fallbackInterval = setInterval(() => {
       loadTasksFromDB();
       fetchNotifications();
     }, 5000);
 
+    const deadlineInterval = setInterval(() => {
+      runTaskDeadlineCheck();
+    }, 60000);
+
     return () => {
       supabase.removeChannel(notifChannel);
       supabase.removeChannel(taskChannel);
       clearInterval(fallbackInterval);
+      clearInterval(deadlineInterval);
     };
   }, [currentUser]);
   
@@ -1885,9 +1977,6 @@ export default function TaskManagement() {
           B
         </button>
       </div>
-      <span className="text-[9px] font-bold text-slate-400 hidden sm:inline">
-        Tips: Ketik <b>1.</b> + Spasi lalu Enter untuk numbering otomatis
-      </span>
     </div>
   );
 
