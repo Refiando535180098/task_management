@@ -3043,7 +3043,7 @@ const AdminDashboard = ({ setAuth }) => {
            <div className="my-2 border-t border-slate-800"></div>
 
            {/* MENU PAYSLIP */}
-           {(user?.can_access_hris || user?.role === 'admin') && (
+           {(user?.can_access_hrd_payslip || user?.role === 'admin') && (
              <div className="mt-2">
                <button onClick={() => toggleMenu('payroll')} className="w-full flex items-center justify-between px-4 py-3 rounded-xl hover:bg-slate-800 hover:text-white transition-colors">
                   <div className="flex items-center gap-3 text-sm font-bold"><FileText size={16} className="text-purple-400"/> Sistem Payslip</div>
@@ -3059,7 +3059,7 @@ const AdminDashboard = ({ setAuth }) => {
            )}
 
            {/* MENU REKAP ABSENSI */}
-           {(user?.can_access_hris || user?.role === 'admin') && (
+           {(user?.can_access_hrd_attendance || user?.role === 'admin') && (
              <div className="mt-2 mb-2">
                <button onClick={() => toggleMenu('attendance')} className="w-full flex items-center justify-between px-4 py-3 rounded-xl hover:bg-slate-800 hover:text-white transition-colors">
                   <div className="flex items-center gap-3 text-sm font-bold"><CheckSquare size={16} className="text-teal-400"/> Rekap Absensi</div>

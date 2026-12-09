@@ -491,7 +491,9 @@ const PortalHome = () => {
       items: [
         { key: 'has_portal_access', label: 'Akses Utama Menu HRD' },
         { key: 'can_access_recruitment', label: 'Sub-Menu Recruitment (Pelamar & Bank Data)' },
-        { key: 'can_access_hris', label: 'Sub-Menu HRIS, Payslip & Rekap Absensi' },
+        { key: 'can_access_hris', label: 'Sub-Menu HRIS Karyawan' },
+        { key: 'can_access_hrd_payslip', label: 'Sub-Menu Sistem Payslip (HRD)' },
+        { key: 'can_access_hrd_attendance', label: 'Sub-Menu Rekap Absensi & KPI' },
         { key: 'can_create_hrd', label: 'Hak Tambah Data HRD' },
         { key: 'can_edit_hrd', label: 'Hak Edit & Mutasi Data HRD' },
         { key: 'can_delete_hrd', label: 'Hak Hapus Data HRD / Payslip' },
