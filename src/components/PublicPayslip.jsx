@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import html2pdf from 'html2pdf.js';
 import { supabase } from '../supabase';
 import { Lock, Eye, EyeOff, Download, LogOut, ShieldCheck, AlertCircle, RefreshCw } from 'lucide-react';
@@ -34,23 +34,36 @@ export default function PublicPayslip() {
     return `${bulan[Number(m) - 1] || m} ${y}`;
   };
 
-  const handleCheckPassword = async (e) => {
-    e.preventDefault();
-    const cleanPwd = passwordInput.trim();
-    if (!cleanPwd) return setErrorMsg('Silakan masukkan password slip gaji Anda.');
+  const fetchSlipByCode = async (rawCode) => {
+    const cleanPwd = String(rawCode || '').trim();
+    if (!cleanPwd) {
+      setErrorMsg('Silakan masukkan password slip gaji Anda.');
+      return;
+    }
 
     setLoading(true);
     setErrorMsg('');
     try {
-      const { data, error } = await supabase
+      // Coba ambil beserta relasi user; jika RLS initial_users memblokir akses publik, fallback langsung ke finance_payroll
+      let { data, error } = await supabase
         .from('finance_payroll')
         .select('*, initial_users!finance_payroll_user_id_fkey(name, nik, division, position)')
         .eq('access_password', cleanPwd)
         .maybeSingle();
 
+      if (error) {
+        const fallback = await supabase
+          .from('finance_payroll')
+          .select('*')
+          .eq('access_password', cleanPwd)
+          .maybeSingle();
+        data = fallback.data;
+        error = fallback.error;
+      }
+
       if (error) throw error;
       if (!data) {
-        setErrorMsg('Password salah atau slip gaji tidak ditemukan. Pastikan huruf besar/kecil sesuai atau hubungi HRD.');
+        setErrorMsg('Link tidak valid atau password slip gaji salah. Silakan hubungi HRD.');
         return;
       }
 
@@ -60,6 +73,21 @@ export default function PublicPayslip() {
     } finally {
       setLoading(false);
     }
+  };
+
+  // Jika karyawan membuka dari Link WA / Salin Link (?code=...), langsung buka slip gajinya tanpa ketik ulang password
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const codeFromUrl = params.get('code');
+    if (codeFromUrl) {
+      setPasswordInput(codeFromUrl);
+      fetchSlipByCode(codeFromUrl);
+    }
+  }, []);
+
+  const handleCheckPassword = async (e) => {
+    e.preventDefault();
+    await fetchSlipByCode(passwordInput);
   };
 
   const handleDownloadPDF = async () => {
@@ -86,6 +114,20 @@ export default function PublicPayslip() {
       setIsDownloading(false);
     }
   };
+
+  // TAMPILAN 0: LOADING OTOMATIS SAAT MEMBUKA DARI LINK LANGSUNG
+  if (!slipData && loading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 font-sans text-white">
+        <div className="w-14 h-14 bg-amber-400 rounded-2xl p-2.5 mb-4 shadow-lg flex items-center justify-center">
+          <img src="/Logo_apps.png" alt="Logo" className="w-full h-full object-contain" />
+        </div>
+        <RefreshCw size={24} className="animate-spin text-amber-400 mb-3" />
+        <p className="text-sm font-black tracking-wide">Membuka Slip Gaji Anda...</p>
+        <p className="text-xs text-slate-400 mt-1">Mohon tunggu sebentar</p>
+      </div>
+    );
+  }
 
   // TAMPILAN 1: GERBANG PASSWORD SLIP GAJI
   if (!slipData) {
@@ -207,7 +249,11 @@ export default function PublicPayslip() {
           </button>
           <button
             type="button"
-            onClick={() => { setSlipData(null); setPasswordInput(''); }}
+            onClick={() => {
+              setSlipData(null);
+              setPasswordInput('');
+              window.history.replaceState({}, '', '/payslip-portal');
+            }}
             className="bg-white/10 hover:bg-white/20 text-white px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all"
           >
             <LogOut size={14}/> <span>Tutup</span>
