@@ -2130,8 +2130,34 @@ const AdminDashboard = ({ setAuth }) => {
     }
   };
 
-  // 4E. Salin Link Portal atau Salin Pesan Lengkap (Link + Password) Siap Kirim WA
-  const getPublicPayslipUrl = () => `${window.location.origin}/payslip-portal`;
+  // 4E. Salin Link Portal / Link Langsung Slip Karyawan & Helper Copy Clipboard (Tahan Banting HTTP/HTTPS/HP)
+  const getPublicPayslipUrl = (accessCode = '') => {
+    const baseUrl = `${window.location.origin}/payslip-portal`;
+    return accessCode ? `${baseUrl}?code=${encodeURIComponent(String(accessCode).trim())}` : baseUrl;
+  };
+
+  const handleCopyText = async (textToCopy, successMessage = 'Berhasil disalin!') => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(textToCopy);
+      } else {
+        const textArea = document.createElement('textarea');
+        textArea.value = textToCopy;
+        textArea.style.position = 'fixed';
+        textArea.style.left = '-9999px';
+        textArea.style.top = '-9999px';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textArea);
+        if (!ok) throw new Error('Clipboard diblokir browser');
+      }
+      alert(successMessage);
+    } catch (err) {
+      window.prompt('Salin manual teks di bawah ini (Ctrl+C):', textToCopy);
+    }
+  };
 
   // Helper: Normalisasi nomor HP Indonesia menjadi format wa.me (628xxxx)
   const formatWhatsAppNumber = (rawPhone) => {
@@ -4841,7 +4867,8 @@ const AdminDashboard = ({ setAuth }) => {
                                                           const initials = (meta.name || 'K').trim().split(/\s+/).map(n => n[0]).join('').substring(0, 2).toUpperCase();
                                                           const isEditingPwd = editingPasswordSlipId === slip.id;
                                                           const isPwdShown = !!visiblePasswords[slip.id];
-                                                          const shareMsg = `Halo ${meta.name},\nSlip Gaji Anda periode ${formatPayslipMonthTitle(slip.period_month)} sudah terbit.\n\nLink Akses: ${getPublicPayslipUrl()}\nPassword Slip: ${slip.access_password || '(Belum diatur)'}\n\nMohon jaga kerahasiaan password ini.`;
+                                                          const directSlipUrl = getPublicPayslipUrl(slip.access_password);
+                                                          const shareMsg = `Halo ${meta.name},\nSlip Gaji Anda periode ${formatPayslipMonthTitle(slip.period_month)} sudah terbit.\n\nKlik link berikut untuk langsung membuka & mengunduh Slip Gaji Anda (tanpa perlu login ERP):\n${directSlipUrl}\n\nKode Akses Cadangan: ${slip.access_password || '(Belum diatur)'}\nMohon jaga kerahasiaan link & kode ini.`;
 
                                                           return (
                                                              <tr
@@ -4963,6 +4990,15 @@ const AdminDashboard = ({ setAuth }) => {
                                                                          </button>
                                                                          {slip.access_password && (
                                                                             <>
+                                                                            <button
+                                                                                  type="button"
+                                                                                  onClick={() => handleCopyText(directSlipUrl, `Link langsung slip gaji milik ${meta.name} berhasil disalin!\n\n${directSlipUrl}`)}
+                                                                                  className="inline-flex items-center gap-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-1 rounded-lg text-[10px] font-black transition"
+                                                                                  title="Salin Link Langsung ke Slip Gaji Karyawan Ini"
+                                                                               >
+                                                                                  <Link2 size={11}/> <span>Salin Link</span>
+                                                                               </button>
+                                                                               
                                                                                <button
                                                                                   type="button"
                                                                                   onClick={() => handleCopyText(shareMsg, `Link & Password slip milik ${meta.name} berhasil disalin! Tinggal paste ke WhatsApp.`)}
