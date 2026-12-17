@@ -318,8 +318,11 @@ const AdminDashboard = ({ setAuth }) => {
 
   // --- CRUD MASTER SITE ---
   const handleAddSite = async (e) => {
-    if (!user?.can_create_hrd) { alert('Anda tidak memiliki hak tambah data'); return; }
     e.preventDefault();
+    if (!user?.can_create_hrd && !user?.can_access_hrd_site_settings && user?.role !== 'admin') {
+      alert('Anda tidak memiliki hak tambah data');
+      return;
+    }
     try {
       const { error } = await supabase.from('master_sites').insert([newSiteData]);
       if (error) throw error;
@@ -335,7 +338,10 @@ const AdminDashboard = ({ setAuth }) => {
   };
 
   const handleUpdateSite = async (id) => {
-    if (!user?.can_edit_hrd) { alert('Anda tidak memiliki hak edit data'); return; }
+    if (!user?.can_edit_hrd && !user?.can_access_hrd_site_settings && user?.role !== 'admin') {
+      alert('Anda tidak memiliki hak edit data');
+      return;
+    }
     try {
       const originalSite = masterSites.find(s => s.id === id);
       const { error } = await supabase.from('master_sites').update(editSiteData).eq('id', id);
@@ -352,7 +358,10 @@ const AdminDashboard = ({ setAuth }) => {
   };
 
   const deleteSite = async (id, name) => {
-    if (!user?.can_delete_hrd) { alert('Anda tidak memiliki hak hapus data'); return; }
+    if (!user?.can_delete_hrd && !user?.can_access_hrd_site_settings && user?.role !== 'admin') {
+      alert('Anda tidak memiliki hak hapus data');
+      return;
+    }
     if(!window.confirm(`Hapus Site "${name}" dari sistem?`)) return;
     try {
       const { error } = await supabase.from('master_sites').delete().eq('id', id);
@@ -364,7 +373,10 @@ const AdminDashboard = ({ setAuth }) => {
   // --- CRUD MASTER POSISI ---
   const handleAddPosition = async (e) => {
     e.preventDefault();
-    if (!user?.can_create_hrd) { alert('Akses ditolak'); return; }
+    if (!user?.can_create_hrd && !user?.can_access_hrd_site_settings && user?.role !== 'admin') {
+      alert('Akses ditolak');
+      return;
+    }
     try {
       const { error } = await supabase.from('master_positions').insert([{ name: newPositionName }]);
       if (error) throw error;
@@ -375,7 +387,10 @@ const AdminDashboard = ({ setAuth }) => {
   };
 
   const handleUpdatePosition = async (id) => {
-    if (!user?.can_edit_hrd) { alert('Akses ditolak'); return; }
+    if (!user?.can_edit_hrd && !user?.can_access_hrd_site_settings && user?.role !== 'admin') {
+      alert('Akses ditolak');
+      return;
+    }
     try {
       const { error } = await supabase.from('master_positions').update({ name: editPosName }).eq('id', id);
       if (error) throw error;
@@ -386,7 +401,10 @@ const AdminDashboard = ({ setAuth }) => {
   };
 
   const deletePosition = async (id, name) => {
-    if (!user?.can_delete_hrd) { alert('Akses ditolak'); return; }
+    if (!user?.can_delete_hrd && !user?.can_access_hrd_site_settings && user?.role !== 'admin') {
+      alert('Akses ditolak');
+      return;
+    }
     if(!window.confirm(`Hapus posisi "${name}"?`)) return;
     try {
       const { error } = await supabase.from('master_positions').delete().eq('id', id);
@@ -3100,8 +3118,8 @@ const AdminDashboard = ({ setAuth }) => {
              </div>
            )}
 
-           {/* MENU PENGATURAN SITE (HANYA ADMIN) */}
-           {user?.role === 'admin' && (
+           {/* MENU PENGATURAN SITE */}
+           {(user?.can_access_hrd_site_settings || user?.role === 'admin') && (
              <div>
                <button onClick={() => handleNavClick('SETTINGS', 'MASTER_SITE', 'Pengaturan Master Cabang & Site')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-colors text-sm font-bold ${currentView.module === 'SETTINGS' ? 'bg-amber-500/10 text-amber-500' : 'hover:bg-slate-800 hover:text-white'}`}>
                   <Settings size={16}/> Pengaturan Site
@@ -4998,7 +5016,7 @@ const AdminDashboard = ({ setAuth }) => {
                                                                                >
                                                                                   <Link2 size={11}/> <span>Salin Link</span>
                                                                                </button>
-                                                                               
+
                                                                                <button
                                                                                   type="button"
                                                                                   onClick={() => handleCopyText(shareMsg, `Link & Password slip milik ${meta.name} berhasil disalin! Tinggal paste ke WhatsApp.`)}
