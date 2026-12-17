@@ -261,40 +261,57 @@ export default function PublicPayslip() {
         </div>
       </div>
 
-      {/* KERTAS SLIP GAJI RESMI */}
-      <div className="max-w-[760px] mx-auto bg-white rounded-2xl shadow-xl overflow-x-auto">
-        <div id="public-official-payslip" className="min-w-[680px] p-6 bg-white text-black mx-auto" style={{ fontFamily: 'Calibri, Arial, Helvetica, sans-serif' }}>
-          <div className="border-[2px] border-black bg-white">
-            <div className="bg-[#ebf1de] border-b-[2px] border-black px-5 py-3 relative flex items-center justify-center min-h-[82px]">
-              <div className="absolute left-5 top-1/2 -translate-y-1/2 flex flex-col items-center">
-                <img src="/Logo_apps.png" alt="Logo" className="w-12 h-12 object-contain" />
-                <span className="text-[7px] font-black tracking-widest text-black uppercase mt-0.5 leading-none">SYNTEGRA</span>
-              </div>
-              <div className="text-center leading-tight">
-                <h1 className="text-[19px] font-bold tracking-wide text-black uppercase">PAY SLIP</h1>
-                <p className="text-[14px] font-normal text-black mt-0.5">PT Satria Wira Sriwijaya</p>
-                <p className="text-[13px] font-bold text-black mt-0.5">{formatMonthTitle(slipData.period_month)}</p>
-              </div>
-            </div>
+      <div
+          id="public-official-payslip"
+          style={{
+            width: '720px',
+            margin: '0 auto',
+            padding: '16px',
+            backgroundColor: '#ffffff',
+            color: '#000000',
+            fontFamily: 'Arial, Helvetica, sans-serif',
+            boxSizing: 'border-box'
+          }}
+        >
+          <div style={{ border: '2px solid #000000', backgroundColor: '#ffffff' }}>
+            {/* HEADER */}
+            <table style={{ width: '100%', borderCollapse: 'collapse', backgroundColor: '#ebf1de' }}>
+              <tbody>
+                <tr>
+                  <td style={{ width: '110px', padding: '12px 16px', verticalAlign: 'middle', borderBottom: '2px solid #000000' }}>
+                    <img src="/Logo_apps.png" alt="Logo" style={{ width: '54px', height: '54px', objectFit: 'contain', display: 'block' }} />
+                  </td>
+                  <td style={{ textAlign: 'center', padding: '12px 10px', verticalAlign: 'middle', borderBottom: '2px solid #000000' }}>
+                    <div style={{ fontSize: '18px', fontWeight: '700', letterSpacing: '0.5px', lineHeight: '1.25' }}>PAY SLIP</div>
+                    <div style={{ fontSize: '13.5px', fontWeight: '400', marginTop: '3px', lineHeight: '1.25' }}>PT Satria Wira Sriwijaya</div>
+                    <div style={{ fontSize: '12.5px', fontWeight: '700', marginTop: '3px', lineHeight: '1.25' }}>{formatMonthTitle(slipData.period_month)}</div>
+                  </td>
+                  <td style={{ width: '110px', borderBottom: '2px solid #000000' }}></td>
+                </tr>
+              </tbody>
+            </table>
 
-            <div className="px-4 py-3">
-              <table className="text-[12px] leading-[1.35] mb-3">
+            {/* ISI SLIP */}
+            <div style={{ padding: '14px 18px 18px 18px' }}>
+              {/* IDENTITAS KARYAWAN */}
+              <table style={{ borderCollapse: 'collapse', fontSize: '11.5px', lineHeight: '1.45', marginBottom: '12px' }}>
                 <tbody>
-                  <tr><td className="w-[165px] py-[1px]">Employee ID</td><td className="px-1.5">:</td><td>{empNik}</td></tr>
-                  <tr><td className="py-[1px]">Employee Name</td><td className="px-1.5">:</td><td>{empName}</td></tr>
-                  <tr><td className="py-[1px]">Position</td><td className="px-1.5">:</td><td>{empPosition}</td></tr>
-                  <tr><td className="py-[1px]">PTKP Status</td><td className="px-1.5">:</td><td>{empPtkp}</td></tr>
-                  <tr><td className="py-[1px]">Join Date</td><td className="px-1.5">:</td><td>{empJoinDate}</td></tr>
+                  <tr><td style={{ width: '150px', padding: '1.5px 0' }}>Employee ID</td><td style={{ width: '14px', textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{empNik}</td></tr>
+                  <tr><td style={{ padding: '1.5px 0' }}>Employee Name</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{empName}</td></tr>
+                  <tr><td style={{ padding: '1.5px 0' }}>Position</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{empPosition}</td></tr>
+                  <tr><td style={{ padding: '1.5px 0' }}>PTKP Status</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{empPtkp}</td></tr>
+                  <tr><td style={{ padding: '1.5px 0' }}>Join Date</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{empJoinDate}</td></tr>
                 </tbody>
               </table>
 
-              <table className="w-full border-collapse border-[2px] border-black text-[12px]">
+              {/* TABEL EARNING & DEDUCTIONS */}
+              <table style={{ width: '100%', borderCollapse: 'collapse', border: '2px solid #000000', fontSize: '11.5px', tableLayout: 'fixed' }}>
                 <thead>
-                  <tr className="bg-[#b8cce4] border-b-[2px] border-black">
-                    <th className="border-r-[1.5px] border-black py-1 px-2 text-center font-bold w-[32%]">Earning</th>
-                    <th className="border-r-[2px] border-black py-1 px-2 text-center font-bold w-[18%]">Amount</th>
-                    <th className="border-r-[1.5px] border-black py-1 px-2 text-center font-bold w-[32%]">Deductions</th>
-                    <th className="py-1 px-2 text-center font-bold w-[18%]">Amount</th>
+                  <tr style={{ backgroundColor: '#b8cce4' }}>
+                    <th style={{ width: '32%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderRight: '1.5px solid #000000', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Earning</th>
+                    <th style={{ width: '18%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderRight: '2px solid #000000', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Amount</th>
+                    <th style={{ width: '32%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderRight: '1.5px solid #000000', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Deductions</th>
+                    <th style={{ width: '18%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -302,80 +319,88 @@ export default function PublicPayslip() {
                     const ear = earnings[idx];
                     const ded = deductions[idx];
                     return (
-                      <tr key={idx} className="leading-[1.35]">
-                        <td className="border-r-[1.5px] border-black px-2 py-[1.5px]">{ear ? ear.name : ''}</td>
-                        <td className="border-r-[2px] border-black px-2 py-[1.5px] text-right tabular-nums">{ear ? formatNum(ear.amount) : ''}</td>
-                        <td className="border-r-[1.5px] border-black px-2 py-[1.5px]">{ded ? ded.name : ''}</td>
-                        <td className="px-2 py-[1.5px] text-right tabular-nums">{ded ? formatNum(ded.amount) : ''}</td>
+                      <tr key={idx}>
+                        <td style={{ padding: '4px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle', lineHeight: '1.35' }}>{ear ? ear.name : '\u00A0'}</td>
+                        <td style={{ padding: '4px 8px', borderRight: '2px solid #000000', textAlign: 'right', verticalAlign: 'middle', lineHeight: '1.35', fontVariantNumeric: 'tabular-nums' }}>{ear ? formatNum(ear.amount) : '\u00A0'}</td>
+                        <td style={{ padding: '4px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle', lineHeight: '1.35' }}>{ded ? ded.name : '\u00A0'}</td>
+                        <td style={{ padding: '4px 8px', textAlign: 'right', verticalAlign: 'middle', lineHeight: '1.35', fontVariantNumeric: 'tabular-nums' }}>{ded ? formatNum(ded.amount) : '\u00A0'}</td>
                       </tr>
                     );
                   })}
+                  {/* Ruang kosong penyeimbang */}
                   <tr>
-                    <td className="border-r-[1.5px] border-black h-4"></td>
-                    <td className="border-r-[2px] border-black h-4"></td>
-                    <td className="border-r-[1.5px] border-black h-4"></td>
-                    <td className="h-4"></td>
+                    <td style={{ height: '14px', borderRight: '1.5px solid #000000' }}></td>
+                    <td style={{ height: '14px', borderRight: '2px solid #000000' }}></td>
+                    <td style={{ height: '14px', borderRight: '1.5px solid #000000' }}></td>
+                    <td style={{ height: '14px' }}></td>
                   </tr>
-                  <tr className="border-t-[2px] border-black font-bold">
-                    <td className="border-r-[1.5px] border-black px-2 py-1">Total Earning</td>
-                    <td className="border-r-[2px] border-black px-2 py-1 text-right tabular-nums">{totalEarning.toLocaleString('id-ID')}</td>
-                    <td className="border-r-[1.5px] border-black px-2 py-1">Total Deductions</td>
-                    <td className="px-2 py-1 text-right tabular-nums">{totalDeduction.toLocaleString('id-ID')}</td>
+                  {/* TOTAL EARNING & TOTAL DEDUCTIONS */}
+                  <tr style={{ fontWeight: '700' }}>
+                    <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>Total Earning</td>
+                    <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', borderRight: '2px solid #000000', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{totalEarning.toLocaleString('id-ID')}</td>
+                    <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>Total Deductions</td>
+                    <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{totalDeduction.toLocaleString('id-ID')}</td>
                   </tr>
+                  {/* GARIS GANDA PEMISAH */}
                   <tr>
-                    <td colSpan="4" className="p-0 h-[3px] bg-white border-t-[1.5px] border-b-[1.5px] border-black"></td>
+                    <td colSpan="4" style={{ padding: 0, height: '4px', fontSize: '1px', lineHeight: '1px', backgroundColor: '#ffffff', borderTop: '1.5px solid #000000', borderBottom: '1.5px solid #000000' }}>&nbsp;</td>
                   </tr>
-                  <tr className="font-bold">
-                    <td className="border-r-[1.5px] border-black px-2 py-1"></td>
-                    <td className="border-r-[2px] border-black px-2 py-1"></td>
-                    <td className="border-r-[1.5px] border-black px-2 py-1">Take Home Pay</td>
-                    <td className="px-2 py-1 text-right tabular-nums">{actualNet.toLocaleString('id-ID')}</td>
+                  {/* TAKE HOME PAY */}
+                  <tr style={{ fontWeight: '700' }}>
+                    <td style={{ padding: '6px 8px 8px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>&nbsp;</td>
+                    <td style={{ padding: '6px 8px 8px 8px', borderRight: '2px solid #000000', verticalAlign: 'middle' }}>&nbsp;</td>
+                    <td style={{ padding: '6px 8px 8px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>Take Home Pay</td>
+                    <td style={{ padding: '6px 8px 8px 8px', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{actualNet.toLocaleString('id-ID')}</td>
                   </tr>
                 </tbody>
               </table>
 
-              <div className="flex justify-between items-start gap-6 mt-5">
-                <div className="w-[50%]">
-                  {benefits.length > 0 && (
-                    <>
-                      <p className="text-[12px] font-bold underline mb-1">Benefit*</p>
-                      <table className="w-full text-[11px] leading-[1.4] border-collapse">
-                        <tbody>
-                          {benefits.map((b, idx) => (
-                            <tr key={idx}>
-                              <td className="py-[1px] pr-2">{b.name}</td>
-                              <td className="py-[1px] text-right tabular-nums">{formatNum(b.amount)}</td>
-                            </tr>
-                          ))}
-                          <tr className="border-t border-black font-bold">
-                            <td className="pt-1 pr-2">Total Benefit</td>
-                            <td className="pt-1 text-right tabular-nums">{totalBenefit.toLocaleString('id-ID')}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </>
-                  )}
-                </div>
+              {/* BAGIAN BAWAH: BENEFIT* & REKENING TRANSFER */}
+              <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '18px' }}>
+                <tbody>
+                  <tr>
+                    <td style={{ width: '54%', verticalAlign: 'top', paddingRight: '16px' }}>
+                      {benefits.length > 0 && (
+                        <>
+                          <div style={{ fontSize: '11.5px', fontWeight: '700', marginBottom: '6px', display: 'inline-block', borderBottom: '1px solid #000000', paddingBottom: '2px' }}>Benefit*</div>
+                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10.5px', lineHeight: '1.45' }}>
+                            <tbody>
+                              {benefits.map((b, idx) => (
+                                <tr key={idx}>
+                                  <td style={{ padding: '2px 8px 2px 0', verticalAlign: 'middle' }}>{b.name}</td>
+                                  <td style={{ padding: '2px 0', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{formatNum(b.amount)}</td>
+                                </tr>
+                              ))}
+                              <tr>
+                                <td style={{ padding: '5px 8px 2px 0', borderTop: '1px solid #000000', fontWeight: '700', verticalAlign: 'middle' }}>Total Benefit</td>
+                                <td style={{ padding: '5px 0 2px 0', borderTop: '1px solid #000000', fontWeight: '700', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{totalBenefit.toLocaleString('id-ID')}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </>
+                      )}
+                    </td>
+                    <td style={{ width: '46%', verticalAlign: 'top', textAlign: 'right', fontSize: '10.5px', lineHeight: '1.5' }}>
+                      <div style={{ fontSize: '11.5px', fontWeight: '700', fontStyle: 'italic', marginBottom: '6px', display: 'inline-block', borderBottom: '1px solid #000000', paddingBottom: '2px' }}>The amount transferred to,</div>
+                      <div style={{ fontStyle: 'italic' }}>{savedMeta.bank_name || '-'}</div>
+                      <div style={{ fontStyle: 'italic', fontVariantNumeric: 'tabular-nums' }}>{savedMeta.bank_account || '-'}</div>
+                      <div style={{ fontStyle: 'italic' }}>{savedMeta.bank_holder || empName}</div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
 
-                <div className="w-[42%] text-right text-[11px] leading-[1.45]">
-                  <p className="font-bold italic underline text-[12px] mb-1">The amount transferred to,</p>
-                  <p className="italic">{savedMeta.bank_name || '-'}</p>
-                  <p className="italic tabular-nums">{savedMeta.bank_account || '-'}</p>
-                  <p className="italic">{savedMeta.bank_holder || empName}</p>
-                </div>
-              </div>
-
-              <div className="mt-5 pb-1 text-[9.5px] italic text-red-600 leading-[1.45]">
+              {/* CATATAN KAKI */}
+              <div style={{ marginTop: '20px', fontSize: '9px', fontStyle: 'italic', color: '#dc2626', lineHeight: '1.55' }}>
                 {benefits.length > 0 && (
-                  <p>*These are the benefits you'll get from the company, but not included in your Take Home Pay (THP)</p>
+                  <div>*These are the benefits you'll get from the company, but not included in your Take Home Pay (THP)</div>
                 )}
-                <p>This Pay Slip is computer generated printout and no signature required</p>
-                <p>Please note that the contents of this statement should be treated with absolute confidential</p>
+                <div>This Pay Slip is computer generated printout and no signature required</div>
+                <div>Please note that the contents of this statement should be treated with absolute confidential</div>
               </div>
             </div>
           </div>
         </div>
-      </div>
     </div>
   );
 }
