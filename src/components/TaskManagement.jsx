@@ -278,6 +278,90 @@ export default function TaskManagement() {
     }
   };
 
+  // Helper: Cek apakah tugas dibuat sendiri (Self-Task) atau diberikan/didelegasikan ke orang lain
+  const isSelfCreatedTask = (task) => {
+    if (!task) return false;
+    const assignees = getAssigneesArray(task.assignedTo).map(String);
+    return assignees.length === 1 && assignees[0] === String(task.assignedBy);
+  };
+
+  // Helper: Label status yang rapi untuk tampilan & log
+  const formatStatusLabel = (status) => {
+    const map = {
+      pending: 'PENDING',
+      'in-progress': 'IN PROGRESS',
+      'waiting-approval': 'WAITING APPROVAL',
+      done: 'SELESAI (DONE)',
+      'laporan-cleaning': 'LAPORAN OB',
+    };
+    return map[status] || String(status || '-').toUpperCase();
+  };
+
+  // Helper: Ambil array log aktivitas tugas dengan aman
+  const getTaskLogs = (task) => {
+    if (!task?.status_logs) return [];
+    if (Array.isArray(task.status_logs)) return task.status_logs;
+    if (typeof task.status_logs === 'string') {
+      try {
+        const parsed = JSON.parse(task.status_logs);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  };
+
+  // Helper: Susun 1 entri log baru & gabungkan ke array log lama
+  const appendTaskLog = (task, { action, detail, fromStatus = null, toStatus = null }) => {
+    const prevLogs = getTaskLogs(task);
+    const newEntry = {
+      id: Date.now() + Math.floor(Math.random() * 1000),
+      action,
+      detail,
+      fromStatus,
+      toStatus,
+      byId: currentUser?.id || null,
+      byName: currentUser?.name || 'Sistem',
+      byRole: currentUser?.role || '-',
+      at: getNowStr(),
+    };
+    return [newEntry, ...prevLogs]; // Terbaru di paling atas
+  };
+
+  // Helper: Ambil info update status terakhir (mendukung data baru maupun data lama)
+  const getLastStatusUpdateInfo = (task) => {
+    if (!task) return { byName: '-', at: null, hasUpdate: false };
+
+    if (task.status_updated_by || task.status_updated_at) {
+      return {
+        byName: task.status_updated_by ? getUserName(task.status_updated_by) : '-',
+        at: task.status_updated_at || null,
+        hasUpdate: true,
+      };
+    }
+
+    // Fallback untuk tugas lama sebelum kolom status_updated_at dibuat
+    if ((task.status === 'done' || task.status === 'laporan-cleaning') && task.completed_at) {
+      const actorId = task.approved_by || task.assignedBy;
+      return {
+        byName: actorId ? getUserName(actorId) : '-',
+        at: task.completed_at,
+        hasUpdate: true,
+      };
+    }
+
+    if (task.created_at) {
+      return {
+        byName: task.assignedBy ? getUserName(task.assignedBy) : '-',
+        at: task.created_at,
+        hasUpdate: false,
+      };
+    }
+
+    return { byName: '-', at: null, hasUpdate: false };
+  };
+
   // --- FUNGSI KAMERA LIVE TIMEMARK ---
   const stopTimemarkCamera = () => {
     if (cameraStreamRef.current) {
@@ -653,13 +737,18 @@ export default function TaskManagement() {
         const currentAttachments = Array.isArray(selectedTask.attachments) ? selectedTask.attachments : [];
         const updatedAttachments = [...currentAttachments, newAttachmentObj];
 
+        const updatedLogs = appendTaskLog(selectedTask, {
+          action: 'ATTACHMENT',
+          detail: `Mengunggah foto Kamera Timemark (${displayName})`,
+        });
+
         const { error: updateError } = await supabase
           .from('initial_tasks')
-          .update({ attachments: updatedAttachments })
+          .update({ attachments: updatedAttachments, status_logs: updatedLogs })
           .eq('id', selectedTask.id);
         if (updateError) throw updateError;
 
-        const updatedTask = { ...selectedTask, attachments: updatedAttachments };
+        const updatedTask = { ...selectedTask, attachments: updatedAttachments, status_logs: updatedLogs };
         setSelectedTask(updatedTask);
         setTasks(prev => prev.map(t => t.id === selectedTask.id ? updatedTask : t));
 
@@ -719,10 +808,19 @@ export default function TaskManagement() {
         const currentAttachments = Array.isArray(selectedTask.attachments) ? selectedTask.attachments : [];
         const updatedAttachments = [...currentAttachments, ...uploadedAttachments];
 
-        const { error: updateError } = await supabase.from('initial_tasks').update({ attachments: updatedAttachments }).eq('id', selectedTask.id);
+        const fileNamesText = uploadedAttachments.map(f => f.name).join(', ');
+        const updatedLogs = appendTaskLog(selectedTask, {
+          action: 'ATTACHMENT',
+          detail: `Mengunggah lampiran bukti: ${fileNamesText}`,
+        });
+
+        const { error: updateError } = await supabase
+          .from('initial_tasks')
+          .update({ attachments: updatedAttachments, status_logs: updatedLogs })
+          .eq('id', selectedTask.id);
         if (updateError) throw updateError;
 
-        const updatedTask = { ...selectedTask, attachments: updatedAttachments };
+        const updatedTask = { ...selectedTask, attachments: updatedAttachments, status_logs: updatedLogs };
         setSelectedTask(updatedTask);
         setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
 
@@ -732,10 +830,6 @@ export default function TaskManagement() {
           `📎 ${currentUser.name} menambahkan dokumen/foto baru pada tugas "${selectedTask.title}"`,
           'system'
         );
-
-        if (notifsToInsert.length > 0) {
-           await supabase.from('notifications').insert(notifsToInsert);
-        }
       }
     } catch (err) {
       alert('Error terhubung ke server saat upload: ' + err.message);
@@ -965,9 +1059,16 @@ export default function TaskManagement() {
 
     try {
       const filtered = (selectedTask.attachments || []).filter(a => a.id !== attachmentId);
-      const { error } = await supabase.from('initial_tasks').update({ attachments: filtered }).eq('id', selectedTask.id);
-      if(!error) {
-        const updatedTask = { ...selectedTask, attachments: filtered };
+      const updatedLogs = appendTaskLog(selectedTask, {
+        action: 'ATTACHMENT',
+        detail: `Menghapus lampiran bukti: ${fileName}`,
+      });
+      const { error } = await supabase
+        .from('initial_tasks')
+        .update({ attachments: filtered, status_logs: updatedLogs })
+        .eq('id', selectedTask.id);
+      if (!error) {
+        const updatedTask = { ...selectedTask, attachments: filtered, status_logs: updatedLogs };
         setSelectedTask(updatedTask);
         setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
       } else {
@@ -1263,17 +1364,30 @@ export default function TaskManagement() {
     }
 
     try {
-      const updatePayload = { status: statusToSave };
-      
+      const nowStr = getNowStr();
+      const updatedLogs = appendTaskLog(task, {
+        action: 'STATUS_CHANGE',
+        fromStatus: task.status,
+        toStatus: statusToSave,
+        detail: `Mengubah status dari ${formatStatusLabel(task.status)} menjadi ${formatStatusLabel(statusToSave)} (via Detail Tugas)`,
+      });
+
+      const updatePayload = {
+        status: statusToSave,
+        status_updated_by: currentUser.id,
+        status_updated_at: nowStr,
+        status_logs: updatedLogs,
+      };
+
       if (statusToSave === 'done') {
-        updatePayload.completed_at = getNowStr();
-        updatePayload.approved_by = currentUser.id; 
+        updatePayload.completed_at = nowStr;
+        updatePayload.approved_by = currentUser.id;
       } else if (statusToSave !== 'waiting-approval') {
         updatePayload.completed_at = null;
         updatePayload.approved_by = null;
       }
 
-      const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);
+      const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);F
       
       if (!error) {
         loadTasksFromDB();
@@ -1356,24 +1470,71 @@ export default function TaskManagement() {
        newDueDate = `${targetDateKey}T${oldTime}`;
     }
 
-    // Optimistic Update (Ubah di layar dulu agar cepat)
-    setTasks(tasks.map(t => String(t.id) === String(taskId) ? { ...t, status: finalStatus, dueDate: newDueDate } : t));
+    const nowStr = getNowStr();
+    const isStatusChanged = task.status !== finalStatus;
+    const isDateChanged = newDueDate !== task.dueDate;
+
+    let updatedLogs = getTaskLogs(task);
+    if (isStatusChanged) {
+      updatedLogs = [
+        {
+          id: Date.now(),
+          action: 'STATUS_CHANGE',
+          fromStatus: task.status,
+          toStatus: finalStatus,
+          detail: `Memindahkan status dari ${formatStatusLabel(task.status)} menjadi ${formatStatusLabel(finalStatus)} (via Drag & Drop)`,
+          byId: currentUser.id,
+          byName: currentUser.name,
+          byRole: currentUser.role,
+          at: nowStr,
+        },
+        ...updatedLogs,
+      ];
+    }
+    if (isDateChanged) {
+      updatedLogs = [
+        {
+          id: Date.now() + 1,
+          action: 'DATE_CHANGE',
+          fromStatus: null,
+          toStatus: null,
+          detail: `Memindahkan jadwal deadline dari ${formatDateTime(task.dueDate)} ke ${formatDateTime(newDueDate)} (via Drag & Drop)`,
+          byId: currentUser.id,
+          byName: currentUser.name,
+          byRole: currentUser.role,
+          at: nowStr,
+        },
+        ...updatedLogs,
+      ];
+    }
+
+    const updatePayload = {
+      status: finalStatus,
+      dueDate: newDueDate,
+      status_logs: updatedLogs,
+    };
+
+    if (isStatusChanged) {
+      updatePayload.status_updated_by = currentUser.id;
+      updatePayload.status_updated_at = nowStr;
+    }
+
+    if (finalStatus === 'done') {
+      updatePayload.completed_at = nowStr;
+      updatePayload.approved_by = currentUser.id;
+    } else if (finalStatus !== 'waiting-approval') {
+      updatePayload.completed_at = null;
+      updatePayload.approved_by = null;
+    }
+
+    // Optimistic Update (Kartu Kanban langsung menampilkan info pengubah & jam terbaru)
+    setTasks(tasks.map(t => String(t.id) === String(taskId) ? { ...t, ...updatePayload } : t));
 
     try {
-      const updatePayload = { status: finalStatus, dueDate: newDueDate };
-      if (finalStatus === 'done') {
-        updatePayload.completed_at = getNowStr();
-        updatePayload.approved_by = currentUser.id;
-      } else if (finalStatus !== 'waiting-approval') {
-        updatePayload.completed_at = null;
-        updatePayload.approved_by = null;
-      }
       const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);
       
       if (!error) {
         // NOTIFIKASI DRAG & DROP (Status, Waiting Approval, dan/atau Pindah Tanggal)
-        const isStatusChanged = task.status !== finalStatus;
-        const isDateChanged = newDueDate !== task.dueDate;
         const adminIds = finalStatus === 'waiting-approval'
           ? users.filter(u => !u.isResign && u.role === 'admin').map(u => u.id)
           : [];
@@ -1473,11 +1634,28 @@ export default function TaskManagement() {
 
   const handleApproveTask = async (taskId, isApproved) => {
     const finalStatus = isApproved ? 'done' : 'in-progress';
+    const taskTarget = tasks.find(t => t.id === taskId);
+    const nowStr = getNowStr();
+
     try {
-      const updatePayload = { 
+      const updatedLogs = taskTarget
+        ? appendTaskLog(taskTarget, {
+            action: 'APPROVAL',
+            fromStatus: taskTarget.status,
+            toStatus: finalStatus,
+            detail: isApproved
+              ? `Menyetujui (Approve) penyelesaian tugas → ${formatStatusLabel(finalStatus)}`
+              : `Menolak penyelesaian & mengembalikan ke ${formatStatusLabel(finalStatus)} untuk revisi`,
+          })
+        : [];
+
+      const updatePayload = {
         status: finalStatus,
-        completed_at: isApproved ? getNowStr() : null,
-        approved_by: isApproved ? currentUser.id : null 
+        completed_at: isApproved ? nowStr : null,
+        approved_by: isApproved ? currentUser.id : null,
+        status_updated_by: currentUser.id,
+        status_updated_at: nowStr,
+        status_logs: updatedLogs,
       };
 
       const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);
@@ -2005,9 +2183,16 @@ export default function TaskManagement() {
   const handleSaveDescription = async () => {
     if (!selectedTask || !editDescText.trim()) return;
     try {
-      const { error } = await supabase.from('initial_tasks').update({ description: editDescText }).eq('id', selectedTask.id);
+      const updatedLogs = appendTaskLog(selectedTask, {
+        action: 'EDIT_DESC',
+        detail: 'Memperbarui keterangan / detail pekerjaan',
+      });
+      const { error } = await supabase
+        .from('initial_tasks')
+        .update({ description: editDescText, status_logs: updatedLogs })
+        .eq('id', selectedTask.id);
       if (!error) {
-        const updatedTask = { ...selectedTask, description: editDescText };
+        const updatedTask = { ...selectedTask, description: editDescText, status_logs: updatedLogs };
         setSelectedTask(updatedTask);
         setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
         setIsEditingDesc(false);
@@ -2044,10 +2229,18 @@ export default function TaskManagement() {
           const currentComments = Array.isArray(selectedTask.comments) ? selectedTask.comments : [];
           const updatedCommentsArray = [...currentComments, logMsg];
           
-          await supabase.from('initial_tasks').update({ comments: updatedCommentsArray }).eq('id', selectedTask.id);
-          
+          const updatedLogs = appendTaskLog(selectedTask, {
+            action: 'EXTEND_DEADLINE',
+            detail: `Memperpanjang deadline dari ${formatDateTime(selectedTask.dueDate)} ke ${formatDateTime(newDueDate)} (Alasan: ${reasonText})`,
+          });
+
+          await supabase
+            .from('initial_tasks')
+            .update({ comments: updatedCommentsArray, status_logs: updatedLogs })
+            .eq('id', selectedTask.id);
+
           // Update State Lokal
-          const updatedTask = { ...selectedTask, dueDate: newDueDate, comments: updatedCommentsArray };
+          const updatedTask = { ...selectedTask, dueDate: newDueDate, comments: updatedCommentsArray, status_logs: updatedLogs };
           setSelectedTask(updatedTask);
           setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
           
@@ -2517,6 +2710,35 @@ export default function TaskManagement() {
     }
 
     try {
+      const createdAtNow = getNowStr();
+    const isPersonalCreate =
+      taskFormType === 'cleaning' ||
+      (taskFormType === 'regular' && taskAssignMode === 'personal');
+
+    const initialLogDetail =
+      taskFormType === 'cleaning'
+        ? `Mengirim Laporan OB / Cleaning`
+        : taskFormType === 'ticketing'
+        ? `Membuat Tiket Bantuan IT (Status: PENDING)`
+        : isPersonalCreate
+        ? `Membuat tugas sendiri (Status: PENDING)`
+        : `Memberikan tugas kepada ${getAssigneesNames(assignedUserIds)} (Status: PENDING)`;
+
+    taskData.status_updated_by = currentUser.id;
+    taskData.status_updated_at = createdAtNow;
+    taskData.status_logs = [
+      {
+        id: Date.now(),
+        action: 'CREATE',
+        detail: initialLogDetail,
+        fromStatus: null,
+        toStatus: taskData.status,
+        byId: currentUser.id,
+        byName: currentUser.name,
+        byRole: currentUser.role,
+        at: createdAtNow,
+      },
+    ];
       const { data: newTasks, error } = await supabase.from('initial_tasks').insert([taskData]).select();
       if (!error && newTasks && newTasks.length > 0) {
         setIsModalOpen(false);
@@ -4099,9 +4321,14 @@ export default function TaskManagement() {
                         const tasksInDate = groupedByDate[dateKey];
                         const dateLabel = dateKey === 'Tanpa Tanggal' ? dateKey : new Date(dateKey).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
-                        // Komponen Card Kecil
+                        // Komponen Card Kecil (Dengan Info Dibuat/Diberikan, Pelaksana & Update Status Terakhir)
                         const renderKanbanCard = (t) => {
                            const isOverdue = t.dueDate < getNowStr() && t.status !== 'done';
+                           const isSelf = isSelfCreatedTask(t);
+                           const creatorName = getUserName(t.assignedBy);
+                           const assigneesText = getAssigneesNames(t.assignedTo);
+                           const lastUpd = getLastStatusUpdateInfo(t);
+
                            return (
                              <div 
                                key={t.id}
@@ -4109,20 +4336,62 @@ export default function TaskManagement() {
                                onDragStart={(e) => { e.dataTransfer.setData('taskId', t.id); setMovingTaskId(t.id); }}
                                onDragEnd={() => setMovingTaskId(null)}
                                onClick={() => handleOpenTaskDetail(t)}
-                               className={`bg-white p-3 md:p-4 rounded-2xl shadow-sm border cursor-grab active:cursor-grabbing hover:-translate-y-1 hover:shadow-md transition-all group flex flex-col gap-2 ${movingTaskId === t.id ? 'opacity-50 border-blue-400 scale-95' : isOverdue ? 'border-red-200' : 'border-slate-200'}`}
+                               className={`bg-white p-3 md:p-4 rounded-2xl shadow-sm border cursor-grab active:cursor-grabbing hover:-translate-y-1 hover:shadow-md transition-all group flex flex-col gap-2.5 ${movingTaskId === t.id ? 'opacity-50 border-blue-400 scale-95' : isOverdue ? 'border-red-200' : 'border-slate-200'}`}
                              >
-                                <div className="flex justify-between items-start mb-1">
-                                   <Badge type={t.priority}>{t.priority}</Badge>
-                                   {isOverdue && <AlertCircle className="w-3.5 h-3.5 text-red-500 animate-pulse"/>}
-                                   {t.status === 'waiting-approval' && <ShieldCheck className="w-3.5 h-3.5 text-orange-500"/>}
+                                {/* BARIS ATAS: Prioritas + Jenis Tugas (Dibuat Sendiri / Diberikan) */}
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                   <div className="flex items-center gap-1.5 flex-wrap">
+                                     <Badge type={t.priority}>{t.priority}</Badge>
+                                     <span className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase tracking-wider border ${
+                                       isSelf
+                                         ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                         : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                     }`}>
+                                       {isSelf ? 'Dibuat Sendiri' : 'Diberikan'}
+                                     </span>
+                                   </div>
+                                   <div className="flex items-center gap-1">
+                                     {isOverdue && <AlertCircle className="w-3.5 h-3.5 text-red-500 animate-pulse"/>}
+                                     {t.status === 'waiting-approval' && <ShieldCheck className="w-3.5 h-3.5 text-orange-500"/>}
+                                   </div>
                                 </div>
+
+                                {/* JUDUL TUGAS */}
                                 <h5 className="font-bold text-xs md:text-sm text-slate-800 line-clamp-2 leading-snug group-hover:text-blue-600 transition-colors">{t.title}</h5>
-                                <div className="flex items-center justify-between mt-auto pt-2 border-t border-slate-50">
+
+                                {/* BLOK INFO PEMBUAT / PEMBERI, PELAKSANA & UPDATE STATUS TERAKHIR */}
+                                <div className="bg-slate-50/90 border border-slate-100 rounded-xl p-2.5 space-y-1 text-[10px]">
+                                   <div className="flex items-start justify-between gap-2">
+                                     <span className="text-slate-400 font-bold shrink-0">
+                                       {isSelf ? 'Dibuat:' : 'Diberikan:'}
+                                     </span>
+                                     <span className="font-extrabold text-slate-700 text-right truncate" title={creatorName}>
+                                       {creatorName}
+                                     </span>
+                                   </div>
+                                   <div className="flex items-start justify-between gap-2">
+                                     <span className="text-slate-400 font-bold shrink-0">Dikerjakan:</span>
+                                     <span className="font-extrabold text-blue-700 text-right truncate" title={assigneesText}>
+                                       {assigneesText}
+                                     </span>
+                                   </div>
+                                   <div className="pt-1 mt-1 border-t border-slate-200/70 flex flex-col gap-0.5">
+                                     <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
+                                       {lastUpd.hasUpdate ? 'Update Status Terakhir:' : 'Dibuat Pada:'}
+                                     </span>
+                                     <span className="text-[9.5px] font-bold text-slate-700 truncate">
+                                       {lastUpd.byName} • <span className="text-slate-500">{lastUpd.at ? formatDateTime(lastUpd.at) : '-'}</span>
+                                     </span>
+                                   </div>
+                                </div>
+
+                                {/* FOOTER: Avatar PIC & Jam Deadline */}
+                                <div className="flex items-center justify-between mt-auto pt-2 border-t border-slate-100">
                                    <div className="flex -space-x-2">
                                       {getAssigneesArray(t.assignedTo).slice(0,3).map(id => <div key={id} title={getUserName(id)} className="w-6 h-6 rounded-full bg-blue-50 text-blue-700 flex items-center justify-center font-black text-[8px] border-2 border-white shadow-sm">{getAvatar(id)}</div>)}
                                       {getAssigneesArray(t.assignedTo).length > 3 && <div className="w-6 h-6 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center font-black text-[8px] border-2 border-white shadow-sm">+{getAssigneesArray(t.assignedTo).length - 3}</div>}
                                    </div>
-                                   {t.dueDate && <span className={`text-[9px] font-black tracking-widest ${isOverdue ? 'text-red-500' : 'text-slate-400'}`}>{t.dueDate.substring(11, 16)}</span>}
+                                   {t.dueDate && <span className={`text-[9px] font-black tracking-widest flex items-center gap-1 ${isOverdue ? 'text-red-500' : 'text-slate-400'}`}><Clock className="w-3 h-3"/> {t.dueDate.substring(11, 16)}</span>}
                                 </div>
                              </div>
                            )
@@ -5578,6 +5847,50 @@ export default function TaskManagement() {
                                 
                                 <h2 className="text-xl md:text-3xl font-black text-slate-900 leading-tight">{selectedTask.title}</h2>
                                 
+                                  {/* BLOK INFO PEMBUAT / PEMBERI, PELAKSANA & UPDATE STATUS TERAKHIR (SEMUA AKUN) */}
+                                {(() => {
+                                  const isSelf = isSelfCreatedTask(selectedTask);
+                                  const lastUpd = getLastStatusUpdateInfo(selectedTask);
+                                  return (
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4 p-4 bg-slate-100/70 rounded-2xl border border-slate-200">
+                                      <div className="bg-white p-3 rounded-xl border border-slate-200/80">
+                                        <span className={`inline-block text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded mb-1.5 ${
+                                          isSelf ? 'bg-sky-100 text-sky-700' : 'bg-indigo-100 text-indigo-700'
+                                        }`}>
+                                          {isSelf ? 'Tugas Dibuat Sendiri' : 'Tugas Diberikan / Delegasi'}
+                                        </span>
+                                        <span className="block text-[9px] font-black text-slate-400 uppercase tracking-widest">
+                                          {isSelf ? 'Dibuat Oleh' : 'Diberikan Oleh'}
+                                        </span>
+                                        <span className="text-xs font-black text-slate-800 block mt-0.5 truncate">
+                                          {getUserName(selectedTask.assignedBy)}
+                                        </span>
+                                      </div>
+
+                                      <div className="bg-white p-3 rounded-xl border border-slate-200/80">
+                                        <span className="block text-[9px] font-black text-slate-400 uppercase tracking-widest">
+                                          Dikerjakan Oleh (PIC)
+                                        </span>
+                                        <span className="text-xs font-black text-blue-700 block mt-1 leading-snug">
+                                          {getAssigneesNames(selectedTask.assignedTo)}
+                                        </span>
+                                      </div>
+
+                                      <div className="bg-white p-3 rounded-xl border border-slate-200/80">
+                                        <span className="block text-[9px] font-black text-slate-400 uppercase tracking-widest">
+                                          {lastUpd.hasUpdate ? 'Update Status Terakhir' : 'Waktu Pembuatan'}
+                                        </span>
+                                        <span className="text-xs font-black text-emerald-700 block mt-1 truncate">
+                                          {lastUpd.byName}
+                                        </span>
+                                        <span className="text-[10px] font-bold text-slate-500 flex items-center gap-1 mt-0.5">
+                                          <Clock className="w-3 h-3 text-slate-400"/> {lastUpd.at ? formatDateTime(lastUpd.at) : '-'}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+
                                   {selectedTask.status === 'laporan-cleaning' ? (
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 my-6 p-4 bg-emerald-50 rounded-2xl border border-emerald-200 shadow-sm">
                                       <div className="flex flex-col">
@@ -5780,6 +6093,7 @@ export default function TaskManagement() {
                                   )}
                                 </div>
                               </div>
+                              
                             </div>
                           </div>
           
