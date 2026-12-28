@@ -1387,7 +1387,7 @@ export default function TaskManagement() {
         updatePayload.approved_by = null;
       }
 
-      const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);F
+      const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);
       
       if (!error) {
         loadTasksFromDB();
