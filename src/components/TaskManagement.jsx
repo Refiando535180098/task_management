@@ -4864,7 +4864,6 @@ export default function TaskManagement() {
                             <div className="w-[5%] px-1.5 py-2 text-center border-r border-slate-700 shrink-0">No</div>
                             <div className="w-[30%] px-2.5 py-2 border-r border-slate-700 shrink-0">Deskripsi Tugas</div>
                             <div className="w-[17%] px-2 py-2 border-r border-slate-700 shrink-0">Dikerjakan Oleh</div>
-                            <div className="w-[21%] px-2 py-2 border-r border-slate-700 shrink-0">Pemberi & Waktu</div>
                             <div className="w-[21%] px-2 py-2 border-r border-slate-700 shrink-0">Pembuat & Waktu</div>
                             <div className="w-[16%] px-2 py-2 border-r border-slate-700 shrink-0">Update Status & Approval</div>
                             <div className="w-[11%] px-1.5 py-2 text-center shrink-0">Status</div>
@@ -6250,57 +6249,7 @@ export default function TaskManagement() {
                               })()}
                             </div>
                           </div>
-
-                          {/* PANEL LOG RIWAYAT PERUBAHAN — HANYA TAMPIL UNTUK AKUN ADMIN */}
-                              {currentUser?.role === 'admin' && (() => {
-                                const taskLogs = getTaskLogs(selectedTask);
-                                return (
-                                  <div className="bg-slate-900 text-slate-100 p-4 md:p-5 rounded-2xl border border-slate-800 shadow-md">
-                                    <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-800">
-                                      <h4 className="font-black text-amber-400 flex items-center gap-2 text-xs md:text-sm uppercase tracking-wider">
-                                        <Activity className="w-4 h-4"/> Log Riwayat Perubahan (Admin Only)
-                                      </h4>
-                                      <span className="text-[10px] font-black bg-slate-800 text-slate-300 px-2.5 py-1 rounded-lg border border-slate-700">
-                                        {taskLogs.length} Catatan
-                                      </span>
-                                    </div>
-
-                                    {taskLogs.length === 0 ? (
-                                      <p className="text-[11px] text-slate-400 font-bold text-center py-4 border border-dashed border-slate-700 rounded-xl">
-                                        Belum ada riwayat perubahan pada tugas ini.
-                                      </p>
-                                    ) : (
-                                      <div className="space-y-2.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
-                                        {taskLogs.map((log, idx) => (
-                                          <div key={log.id || idx} className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3 flex flex-col gap-1">
-                                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                              <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded ${
-                                                log.action === 'STATUS_CHANGE' ? 'bg-blue-500/20 text-blue-300'
-                                                : log.action === 'APPROVAL' ? 'bg-emerald-500/20 text-emerald-300'
-                                                : log.action === 'CREATE' ? 'bg-amber-500/20 text-amber-300'
-                                                : 'bg-slate-700 text-slate-300'
-                                              }`}>
-                                                {log.action || 'UPDATE'}
-                                              </span>
-                                              <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                                                <Clock className="w-3 h-3"/> {log.at ? formatDateTime(log.at) : '-'}
-                                              </span>
-                                            </div>
-                                            <p className="text-xs font-bold text-white leading-snug mt-0.5">
-                                              {log.detail}
-                                            </p>
-                                            <p className="text-[10px] font-bold text-slate-400">
-                                              Oleh: <span className="text-amber-300">{log.byName || getUserName(log.byId)}</span>
-                                              {log.byRole ? ` (${String(log.byRole).toUpperCase()})` : ''}
-                                            </p>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-          
+            
                           {/* --- PANEL KANAN: KOLOM DISKUSI (MUNCUL JIKA isChatOpen TRUE) --- */}
                           {isChatOpen && (
                           <div className="w-full md:w-1/2 flex flex-col bg-slate-50 h-full md:h-full relative border-t md:border-t-0 animate-in slide-in-from-right-10 duration-300">
