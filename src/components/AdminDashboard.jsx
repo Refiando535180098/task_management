@@ -842,8 +842,24 @@ const AdminDashboard = ({ setAuth }) => {
         }));
 
       if (payloadToInsert.length > 0) {
-        const { error: insertErr } = await supabase.from('initial_users').insert(payloadToInsert);
+        const { data: createdUsers, error: insertErr } = await supabase.from('initial_users').insert(payloadToInsert).select();
         if (insertErr) throw insertErr;
+
+        const syncNotifs = (createdUsers || []).map((u) => ({
+          userId: u.id,
+          type: 'hrd',
+          message: `🎉 Selamat datang ${u.name}! Akun Portal ERP Anda telah aktif dan terhubung dengan HRIS.`,
+          taskId: null,
+        }));
+        getHrdRecipientIds('admins').forEach((uid) => {
+          syncNotifs.push({
+            userId: uid,
+            type: 'hrd',
+            message: `🎉 ${user?.name || 'HRD'} menyinkronkan ${payloadToInsert.length} akun ERP baru dari HRIS.`,
+            taskId: null,
+          });
+        });
+        await sendNotifications(syncNotifs);
         alert(`SUKSES: ${payloadToInsert.length} akun berhasil dibuat di Portal!`);
       } else { alert("Semua karyawan yang dipilih sudah terdaftar di Portal."); }
       setSelectedIds([]);
@@ -973,6 +989,14 @@ const AdminDashboard = ({ setAuth }) => {
       const payload = { ...newManualData, status: 'INTI' };
       const { error } = await supabase.from('candidates').insert([payload]);
       if (error) throw error;
+      await sendNotifications(
+        getHrdRecipientIds('admins').map((uid) => ({
+          userId: uid,
+          type: 'hrd',
+          message: `🎉 ${user?.name || 'HRD'} menambahkan karyawan baru di HRIS: "${newManualData.nama_lengkap}" (${newManualData.lokasi_penempatan || '-'}).`,
+          taskId: null,
+        }))
+      );
       alert('Berhasil menambah karyawan manual!');
       setShowAddManualModal(false);
       setNewManualData({ nama_lengkap: '', nik_karyawan: '', bidang_jasa: '', posisi_jabatan: '', lokasi_penempatan: '', status_kontrak: 'Probation', base_salary: 0 });
@@ -1248,6 +1272,21 @@ const AdminDashboard = ({ setAuth }) => {
         if (payloadToInsert.length > 0) {
             const { error: insertErr } = await supabase.from('hrd_attendance_records').insert(payloadToInsert);
             if (insertErr) throw insertErr;
+            // Kirim 1 notifikasi unik per karyawan (tidak spam per baris tanggal)
+            const notifiedUserMap = new Map();
+            payloadToInsert.forEach((row) => {
+              const erpUser = findErpUser(row.nik_karyawan, row.nama_karyawan);
+              if (erpUser && String(erpUser.id) !== String(user?.id) && !notifiedUserMap.has(erpUser.id)) {
+                notifiedUserMap.set(erpUser.id, row.periode_bulan);
+              }
+            });
+            const attNotifs = Array.from(notifiedUserMap.entries()).map(([uid, periode]) => ({
+              userId: uid,
+              type: 'hrd',
+              message: `📅 Rekap absensi periode ${periode} Anda telah diunggah oleh HRD. Cek skor KPI terbaru Anda di Portal Home!`,
+              taskId: null,
+            }));
+            if (attNotifs.length > 0) await sendNotifications(attNotifs);
             alert(`Berhasil menyimpan ${payloadToInsert.length} rekaman absensi ke Database!`);
             fetchData(); // Refresh UI langsung dari Database
         } else {
@@ -1304,7 +1343,16 @@ const AdminDashboard = ({ setAuth }) => {
 
         const { error } = await supabase.from('hrd_attendance_records').update(payloadUpdate).eq('id', recordId);
         if (error) throw error;
-        
+        const recEdited = empData.records[rIdx];
+        const erpUser = findErpUser(empData.nik, empData.nama);
+        if (erpUser && String(erpUser.id) !== String(user?.id)) {
+          await sendNotifications([{
+            userId: erpUser.id,
+            type: 'hrd',
+            message: `🕒 Data absensi Anda tanggal ${recEdited?.tanggal || '-'} dikoreksi oleh HRD (Masuk: ${payloadUpdate.jam_masuk}, Keluar: ${payloadUpdate.jam_keluar}).`,
+            taskId: null,
+          }]);
+        }
         alert("Berhasil mengupdate data absensi.");
         setEditingAtt(null);
         fetchData();
@@ -2936,7 +2984,27 @@ const AdminDashboard = ({ setAuth }) => {
           }
         }
 
-        if (toInsertUsers.length > 0) await supabase.from('initial_users').insert(toInsertUsers);
+        if (toInsertUsers.length > 0) {
+          const { data: insertedUsers } = await supabase.from('initial_users').insert(toInsertUsers).select();
+          const welcomeNotifs = (insertedUsers || []).map((u) => ({
+            userId: u.id,
+            type: 'hrd',
+            message: `🎉 Selamat datang ${u.name}! Akun Portal ERP Anda telah aktif dan terhubung dengan HRIS.`,
+            taskId: null,
+          }));
+          if (welcomeNotifs.length > 0) await sendNotifications(welcomeNotifs);
+        }
+
+        if (toInsertCandidates.length > 0 || toUpdateCandidates.length > 0) {
+          await sendNotifications(
+            getHrdRecipientIds('admins').map((uid) => ({
+              userId: uid,
+              type: 'hrd',
+              message: `📥 ${user?.name || 'HRD'} mengimpor Excel HRIS (${toInsertCandidates.length} karyawan baru, ${toUpdateCandidates.length} diperbarui).`,
+              taskId: null,
+            }))
+          );
+        }
         if (toUpdateUsers.length > 0) {
           for (const item of toUpdateUsers) {
             const { id, ...updateData } = item;
