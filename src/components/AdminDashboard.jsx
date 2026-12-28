@@ -572,6 +572,32 @@ const AdminDashboard = ({ setAuth }) => {
       
       setCandidates(candidates.map(c => selectedIds.includes(c.id) ? { ...c, ...payload } : c));
       setSelectedIds([]); setShowBulkModal(false); setBulkLokasi('');
+      const mutatedCands = candidates.filter((c) => selectedIds.includes(c.id));
+      const mutasiNotifs = [];
+
+      mutatedCands.forEach((c) => {
+        const erpUser = findErpUser(c.nik_karyawan, c.nama_lengkap);
+        if (erpUser && String(erpUser.id) !== String(user?.id)) {
+          mutasiNotifs.push({
+            userId: erpUser.id,
+            type: 'hrd',
+            message: `📍 Lokasi penempatan kerja Anda dimutasi ke "${bulkLokasi}" oleh HRD (${user?.name || 'HRD'}).`,
+            taskId: null,
+          });
+        }
+      });
+
+      const divList = mutatedCands.map((c) => c.bidang_jasa).filter(Boolean);
+      getHrdRecipientIds('leaders', divList).forEach((uid) => {
+        mutasiNotifs.push({
+          userId: uid,
+          type: 'hrd',
+          message: `📍 ${user?.name || 'HRD'} memutasi ${mutatedCands.length} karyawan ke lokasi "${bulkLokasi}".`,
+          taskId: null,
+        });
+      });
+
+      await sendNotifications(mutasiNotifs);
       alert(`Berhasil memutasi ${selectedIds.length} karyawan.`);
     } catch (error) { alert('Gagal mutasi data: ' + error.message); }
   };
@@ -610,6 +636,25 @@ const AdminDashboard = ({ setAuth }) => {
       if (selectedCandidate.status === 'INTI' && selectedCandidate.nik_karyawan) {
          await supabase.from('initial_users').update({ nik: nikInput }).eq('nik', selectedCandidate.nik_karyawan);
       }
+      const mutasiNotifs = [];
+      const erpUser = findErpUser(nikInput || selectedCandidate.nik_karyawan, selectedCandidate.nama_lengkap);
+      if (erpUser && String(erpUser.id) !== String(user?.id)) {
+        mutasiNotifs.push({
+          userId: erpUser.id,
+          type: 'hrd',
+          message: `📍 Lokasi penempatan kerja Anda diperbarui ke "${lokasiInput || '-'}" oleh HRD (${user?.name || 'HRD'}).`,
+          taskId: null,
+        });
+      }
+      getHrdRecipientIds('leaders', [selectedCandidate.bidang_jasa]).forEach((uid) => {
+        mutasiNotifs.push({
+          userId: uid,
+          type: 'hrd',
+          message: `📍 ${user?.name || 'HRD'} memutasi "${selectedCandidate.nama_lengkap}" ke lokasi "${lokasiInput || '-'}".`,
+          taskId: null,
+        });
+      });
+      await sendNotifications(mutasiNotifs);
       alert('Data Mutasi berhasil disimpan!');
       setCandidates(candidates.map(c => c.id === id ? { ...c, ...payload } : c));
       setSelectedCandidate(null); setIsEditingProfile(false);
@@ -638,6 +683,15 @@ const AdminDashboard = ({ setAuth }) => {
           role: editProfileData.level_jabatan || 'staff',
           base_salary: Number(editProfileData.base_salary) || 0 // <-- SINKRONISASI GAJI KE TABEL FINANCE
         }).eq('nik', selectedCandidate.nik_karyawan); 
+      }
+      const erpUser = findErpUser(editProfileData.nik_karyawan || selectedCandidate.nik_karyawan, editProfileData.nama_lengkap);
+      if (erpUser && String(erpUser.id) !== String(user?.id)) {
+        await sendNotifications([{
+          userId: erpUser.id,
+          type: 'hrd',
+          message: `📝 Data kepegawaian/profil HRIS Anda telah diperbarui oleh HRD (${user?.name || 'HRD'}).`,
+          taskId: null,
+        }]);
       }
       alert('Profil Karyawan berhasil diperbarui!');
       setCandidates(candidates.map(c => c.id === selectedCandidate.id ? { ...c, ...editProfileData } : c));
@@ -736,8 +790,28 @@ const AdminDashboard = ({ setAuth }) => {
         has_portal_access: false 
       };
       
-      const { error } = await supabase.from('initial_users').insert([payload]);
-      if (error) throw error; alert(`SUKSES: Akun disinkronkan!`);
+      const { data: createdUser, error } = await supabase.from('initial_users').insert([payload]).select().single();
+      if (error) throw error;
+
+      const syncNotifs = [];
+      if (createdUser?.id) {
+        syncNotifs.push({
+          userId: createdUser.id,
+          type: 'hrd',
+          message: `🎉 Selamat datang ${candidate.nama_lengkap}! Akun Portal ERP Anda telah aktif dan terhubung dengan HRIS.`,
+          taskId: null,
+        });
+      }
+      getHrdRecipientIds('admins').forEach((uid) => {
+        syncNotifs.push({
+          userId: uid,
+          type: 'hrd',
+          message: `🎉 ${user?.name || 'HRD'} menyinkronkan akun ERP baru untuk "${candidate.nama_lengkap}" (NIK: ${candidate.nik_karyawan}).`,
+          taskId: null,
+        });
+      });
+      await sendNotifications(syncNotifs);
+      alert(`SUKSES: Akun disinkronkan!`);
     } catch (error) { alert('Gagal sinkronisasi data: ' + error.message); }
   };
 
@@ -802,6 +876,18 @@ const AdminDashboard = ({ setAuth }) => {
       // 3. UPDATE STATE LOKAL: UI Langsung Berubah Tanpa Perlu Refresh Data
       setCandidates(candidates.map(c => targetIds.includes(c.id) ? { ...c, status: 'RESIGN' } : c));
 
+      const resignedList = candidates.filter((c) => targetIds.includes(c.id));
+      const divList = resignedList.map((c) => c.bidang_jasa).filter(Boolean);
+      const labelTarget = resignedList.length === 1 ? `"${resignedList[0].nama_lengkap}"` : `${resignedList.length} karyawan`;
+      await sendNotifications(
+        getHrdRecipientIds('leaders', divList).map((uid) => ({
+          userId: uid,
+          type: 'hrd',
+          message: `🚪 ${labelTarget} diproses RESIGN oleh ${user?.name || 'HRD'}. Akses portal ERP telah dicabut.`,
+          taskId: null,
+        }))
+      );
+
       alert(`SUKSES: ${targetIds.length} karyawan berhasil di-resign dan aksesnya dicabut.`);
       
       // 4. Bersihkan centang atau tutup modal pop-up
@@ -839,6 +925,31 @@ const AdminDashboard = ({ setAuth }) => {
 
       // 3. UPDATE STATE LOKAL: UI Langsung Berubah Tanpa Perlu Refresh Data
       setCandidates(candidates.map(c => targetIds.includes(c.id) ? { ...c, status: 'INTI' } : c));
+
+      const reactivatedList = candidates.filter((c) => targetIds.includes(c.id));
+      const reactNotifs = [];
+      reactivatedList.forEach((c) => {
+        const erpUser = findErpUser(c.nik_karyawan, c.nama_lengkap);
+        if (erpUser && String(erpUser.id) !== String(user?.id)) {
+          reactNotifs.push({
+            userId: erpUser.id,
+            type: 'hrd',
+            message: `🔄 Akun & status kepegawaian Anda telah diaktifkan kembali oleh HRD (${user?.name || 'HRD'}).`,
+            taskId: null,
+          });
+        }
+      });
+      const divList = reactivatedList.map((c) => c.bidang_jasa).filter(Boolean);
+      const labelTarget = reactivatedList.length === 1 ? `"${reactivatedList[0].nama_lengkap}"` : `${reactivatedList.length} karyawan`;
+      getHrdRecipientIds('leaders', divList).forEach((uid) => {
+        reactNotifs.push({
+          userId: uid,
+          type: 'hrd',
+          message: `🔄 ${user?.name || 'HRD'} mengaktifkan kembali ${labelTarget} menjadi Karyawan INTI.`,
+          taskId: null,
+        });
+      });
+      await sendNotifications(reactNotifs);
 
       alert(`SUKSES: ${targetIds.length} karyawan berhasil diaktifkan kembali.`);
       
@@ -886,6 +997,20 @@ const AdminDashboard = ({ setAuth }) => {
       });
 
       await Promise.all(updatePromises);
+
+      const profileNotifs = [];
+      bulkEditList.forEach((item) => {
+        const erpUser = findErpUser(item.nik_karyawan, item.nama_lengkap);
+        if (erpUser && String(erpUser.id) !== String(user?.id)) {
+          profileNotifs.push({
+            userId: erpUser.id,
+            type: 'hrd',
+            message: `📝 Data kepegawaian/profil HRIS Anda telah diperbarui oleh HRD (${user?.name || 'HRD'}).`,
+            taskId: null,
+          });
+        }
+      });
+      await sendNotifications(profileNotifs);
       
       alert(`SUKSES: Seluruh data untuk ${bulkEditList.length} karyawan berhasil diperbarui secara massal!`);
       setShowBulkEditModal(false);
