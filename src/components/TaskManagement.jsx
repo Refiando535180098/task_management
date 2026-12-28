@@ -7212,6 +7212,35 @@ export default function TaskManagement() {
                   )}
                 </div>
 
+                {/* LOG RIWAYAT PERUBAHAN DI PDF — HANYA MUNCUL JIKA DICETAK OLEH ADMIN */}
+                {currentUser?.role === 'admin' && getTaskLogs(selectedTask).length > 0 && (
+                  <div className="mt-4 mb-4 pdf-smart-block">
+                    <h4 className="text-[10px] font-black text-slate-800 uppercase tracking-wider mb-1.5">
+                      Log Riwayat Perubahan Status & Aktivitas (Admin Only)
+                    </h4>
+                    <div className="border border-slate-300 text-[8.5px]">
+                      <div className="grid grid-cols-12 bg-slate-800 text-white font-black uppercase">
+                        <div className="col-span-3 px-2 py-1.5 border-r border-slate-700">Waktu</div>
+                        <div className="col-span-3 px-2 py-1.5 border-r border-slate-700">Pelaku</div>
+                        <div className="col-span-6 px-2 py-1.5">Perubahan / Aktivitas</div>
+                      </div>
+                      {getTaskLogs(selectedTask).map((log, i) => (
+                        <div key={log.id || i} className={`grid grid-cols-12 border-t border-slate-300 pdf-no-break ${i % 2 === 1 ? 'bg-slate-50' : 'bg-white'}`}>
+                          <div className="col-span-3 px-2 py-1.5 font-bold text-slate-600 border-r border-slate-300">
+                            {log.at ? formatDateTime(log.at) : '-'}
+                          </div>
+                          <div className="col-span-3 px-2 py-1.5 font-bold text-slate-800 border-r border-slate-300 uppercase">
+                            {log.byName || getUserName(log.byId)}
+                          </div>
+                          <div className="col-span-6 px-2 py-1.5 font-medium text-slate-700">
+                            {log.detail}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* BAGIAN IV: BLOK PENGESAHAN / TANDA TANGAN (TUNGGAL & OTOMATIS SESUAI HIERARKI) */}
                 {(() => {
                   const picUserObj = firstAssignee || creatorUser || null;
