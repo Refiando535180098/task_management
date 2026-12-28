@@ -1,6 +1,5 @@
-<<<<<<< HEAD
 {
-  "short_name": "ERP System",
+  "short_name": "Syntegra ERP",
   "name": "Syntegra Services ERP",
   "icons": [
     {
@@ -19,29 +18,4 @@
   "display": "standalone",
   "theme_color": "#2563eb",
   "description": "Enterprise Resource Planning by Vanda Tech"
-=======
-{
-  "short_name": "Syntegra",
-  "name": "Syntegra Services ERP",
-  "icons": [
-    {
-      "src": "/Logo_apps.png",
-      "type": "image/png",
-      "sizes": "192x192"
-    },
-    {
-      "src": "/logo512.png",
-      "type": "image/png",
-      "sizes": "512x512"
-    }
-  ],
-  "start_url": "/",
-  "background_color": "#ffffff",
-  "display": "standalone",
-  "theme_color": "#2563eb",
-  "description": "Enterprise Resource Planning by Vanda Tech"
->>>>>>> b3efe4aa649f4f6112eb98d4b7cd5e4c8f905b89
-ing by Vanda Tech"
-ing by Vanda Tech"
-ing by Vanda Tech"
 }

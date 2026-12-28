@@ -22,6 +22,6 @@
     "editor.defaultFormatter": "denoland.vscode-deno"
   },
   "deno.enable": true,
-  "gitdoc.enabled": false,
+  "gitdoc.enabled": true,
   "gitdoc.autoCommitDelay": 60000
 }
