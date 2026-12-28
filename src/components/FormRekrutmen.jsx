@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabase'; 
+import { sendNotifications } from '../utils/notificationHelper';
 import { Briefcase, User, GraduationCap, Activity, Award, ShieldAlert, HelpCircle, FileUp, Plus, Trash2, CheckCircle2, ArrowRight } from 'lucide-react';
 
 const FormRekrutmen = () => {
@@ -157,6 +158,32 @@ const FormRekrutmen = () => {
          alert("❌ GAGAL SIMPAN DATABASE: " + error.message);
          setIsSubmitting(false);
          return;
+      }
+
+      // Kirim notifikasi pelamar baru ke seluruh Admin, tim Recruitment, & pemegang akses HRD
+      try {
+        const { data: hrdUsers } = await supabase
+          .from('initial_users')
+          .select('id, role, has_portal_access, can_access_recruitment');
+
+        if (hrdUsers && hrdUsers.length > 0) {
+          const targetUsers = hrdUsers.filter(
+            (u) => u.role === 'admin' || u.can_access_recruitment === true || u.has_portal_access === true
+          );
+
+          if (targetUsers.length > 0) {
+            await sendNotifications(
+              targetUsers.map((u) => ({
+                userId: u.id,
+                type: 'applicant',
+                message: `👤 Pelamar Baru: ${formData.nama_lengkap} melamar posisi ${formData.posisi_jabatan || '-'} (${formData.bidang_jasa || 'Umum'})`,
+                taskId: null,
+              }))
+            );
+          }
+        }
+      } catch (notifErr) {
+        console.warn('Notifikasi pelamar baru dilewati:', notifErr);
       }
       
       alert("✅ Lamaran berhasil dikirim dan tersimpan di sistem!");

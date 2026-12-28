@@ -4,13 +4,14 @@ import * as XLSX from 'xlsx';
 import html2pdf from 'html2pdf.js';
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '../supabase';
 import { sendNotifications } from '../utils/notificationHelper';
 import { Search, Download, RefreshCw, QrCode, ArrowLeft, LogOut, X, User, MapPin, Briefcase, FileText, CheckCircle2, Archive, RotateCcw, Save, UserPlus, Edit, DownloadCloud, Trash2, Building2, Map, CheckSquare, Layers, Menu, ChevronDown, ChevronRight, Settings, PlusCircle, Upload, Info, Printer, Trophy, AlertCircle, KeyRound, Link2, Copy, Eye, EyeOff, Send } from 'lucide-react';
 
 const AdminDashboard = ({ setAuth }) => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [currentUser, setCurrentUser] = useState(null);
   
   // STATE UTAMA (DATA)
@@ -168,6 +169,29 @@ const AdminDashboard = ({ setAuth }) => {
   }, []);
 
   useEffect(() => { setSelectedIds([]); }, [currentView, searchTerm, filterJasa]);
+
+  // Buka sub-menu HRD otomatis saat diarahkan dari klik notifikasi Portal Home (?tab=...)
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (!tabParam) return;
+
+    if (tabParam === 'recruitment') {
+      setExpandedMenus((prev) => ({ ...prev, recruitment: true }));
+      setCurrentView({ module: 'RECRUITMENT', filter: 'PENDING', title: 'Pelamar Baru / Pending' });
+    } else if (tabParam === 'hris') {
+      setExpandedMenus((prev) => ({ ...prev, hris: true }));
+      setCurrentView({ module: 'HRIS', filter: 'ALL', title: 'Semua Karyawan Aktif' });
+    } else if (tabParam === 'attendance') {
+      setExpandedMenus((prev) => ({ ...prev, attendance: true }));
+      setCurrentView({ module: 'ATTENDANCE', filter: 'SUMMARY', title: 'Rekap & Data Absensi Karyawan' });
+    } else if (tabParam === 'settings') {
+      setCurrentView({ module: 'SETTINGS', filter: 'MASTER_SITE', title: 'Pengaturan Master Cabang & Site' });
+    }
+
+    searchParams.delete('tab');
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, setSearchParams]);
+
   useEffect(() => { setSelectedPayslipIds([]); }, [currentView, payslipHistoryPeriod, payslipHistorySite, payslipHistorySearch]);
   
   const EXPORT_OPTIONS = [
@@ -234,28 +258,32 @@ const AdminDashboard = ({ setAuth }) => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [candRes, siteRes, posRes, usersRes, payRes, attRes, settingsRes, tasksRes] = await Promise.all([
+      const [candRes, siteRes, posRes, usersRes, payRes, attRes, settingsRes, tasksRes, delReqRes] = await Promise.all([
         supabase.from('candidates').select('*').order('created_at', { ascending: false }),
         supabase.from('master_sites').select('*').order('region', { ascending: true }),
         supabase.from('master_positions').select('*').order('name', { ascending: true }),
-        supabase.from('initial_users').select('id, division, nik, name'), 
+        supabase.from('initial_users').select('id, division, nik, name, role, has_portal_access, can_access_recruitment, can_access_hris, can_access_hrd_attendance'),
         supabase.from('finance_payroll').select('*, initial_users!finance_payroll_user_id_fkey(name, nik)').order('created_at', { ascending: false }),
         supabase.from('hrd_attendance_records').select('*').order('tanggal', { ascending: true }),
         supabase.from('hrd_settings').select('*'),
-        supabase.from('initial_tasks').select('*') // <-- INI PENTING
+        supabase.from('initial_tasks').select('*'),
+        supabase.from('hrd_attendance_delete_requests').select('*').eq('status', 'PENDING').order('created_at', { ascending: false })
       ]);
-      
+
       if (candRes.error) throw candRes.error;
       if (siteRes.error) throw siteRes.error;
       if (posRes.error) throw posRes.error;
-      
+
       setCandidates(candRes.data || []);
       setMasterSites(siteRes.data || []);
       setMasterPositions(posRes.data || []);
       setPayrollHistory(payRes.data || []);
-      setUsers(usersRes.data || []); 
+      setUsers(usersRes.data || []);
       if (tasksRes && tasksRes.data) {
-          setTasks(tasksRes.data); // MENYIMPAN DATA TUGAS KE DALAM STATE 'tasks'
+        setTasks(tasksRes.data);
+      }
+      if (!delReqRes.error) {
+        setPendingDeletes(delReqRes.data || []);
       }
       
       // Sinkronisasi Pengaturan HRD (Jam Site & KPI)
@@ -307,6 +335,60 @@ const AdminDashboard = ({ setAuth }) => {
     }
   };
 
+  // Listener Realtime: panel approval hapus absensi langsung update di layar Admin/HRD
+  useEffect(() => {
+    if (!user?.id) return;
+    const delChannel = supabase
+      .channel(`hrd-att-del-req-${user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hrd_attendance_delete_requests' }, async () => {
+        const { data } = await supabase
+          .from('hrd_attendance_delete_requests')
+          .select('*')
+          .eq('status', 'PENDING')
+          .order('created_at', { ascending: false });
+        if (data) setPendingDeletes(data);
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(delChannel);
+    };
+  }, [user?.id]);
+
+  // Helper: Cari akun ERP karyawan berdasarkan NIK atau Nama
+  const findErpUser = (nik, name) => {
+    const cleanNik = String(nik || '').trim().toLowerCase();
+    const cleanName = String(name || '').trim().toLowerCase();
+    if (cleanNik) {
+      const byNik = users.find((u) => u.nik && String(u.nik).trim().toLowerCase() === cleanNik);
+      if (byNik) return byNik;
+    }
+    if (cleanName) {
+      return users.find((u) => u.name && String(u.name).trim().toLowerCase() === cleanName) || null;
+    }
+    return null;
+  };
+
+  // Helper: Ambil daftar ID penerima notifikasi internal HRD / Admin / Pimpinan Divisi
+  const getHrdRecipientIds = (mode = 'hrd_team', targetDivisions = []) => {
+    const cleanDivs = targetDivisions.filter(Boolean).map((d) => String(d).trim().toLowerCase());
+    return users
+      .filter((u) => {
+        if (!u?.id || String(u.id) === String(user?.id)) return false;
+        if (mode === 'admins') return u.role === 'admin';
+        if (mode === 'hrd_team') {
+          return u.role === 'admin' || u.has_portal_access === true || u.can_access_hris === true || u.can_access_recruitment === true;
+        }
+        if (mode === 'leaders') {
+          if (u.role === 'admin' || u.role === 'direksi') return true;
+          if (u.role === 'manager' && u.division && cleanDivs.includes(String(u.division).trim().toLowerCase())) return true;
+          return false;
+        }
+        return false;
+      })
+      .map((u) => u.id);
+  };
+
   const handleRefresh = () => { 
     setSearchTerm(''); setFilterJasa(''); 
     setFilterGender(''); setFilterAge(''); setFilterEdu(''); setFilterHeight(''); 
@@ -327,6 +409,13 @@ const AdminDashboard = ({ setAuth }) => {
     try {
       const { error } = await supabase.from('master_sites').insert([newSiteData]);
       if (error) throw error;
+      const hrdIds = getHrdRecipientIds('hrd_team');
+      await sendNotifications(hrdIds.map((uid) => ({
+        userId: uid,
+        type: 'hrd',
+        message: `⚙️ ${user?.name || 'HRD'} menambahkan Master Site baru: "${newSiteData.name}" (${newSiteData.region}).`,
+        taskId: null,
+      })));
       alert(`Cabang / Site "${newSiteData.name}" berhasil ditambahkan!`);
       setNewSiteData({ region: '', name: '', info: '', kategori_karyawan: 'Pekerja Site' });
       fetchData();
@@ -354,6 +443,13 @@ const AdminDashboard = ({ setAuth }) => {
           .eq('lokasi_penempatan', originalSite.name);
         if (candError) console.error("Gagal sinkronisasi kategori karyawan:", candError);
       }
+      const hrdIds = getHrdRecipientIds('hrd_team');
+      await sendNotifications(hrdIds.map((uid) => ({
+        userId: uid,
+        type: 'hrd',
+        message: `⚙️ ${user?.name || 'HRD'} memperbarui Master Site "${editSiteData.name}" (${editSiteData.region}).`,
+        taskId: null,
+      })));
       alert('Data Site diperbarui!'); setEditingSiteId(null); fetchData();
     } catch (error) { alert('Gagal memperbarui data site: ' + error.message); }
   };
@@ -367,6 +463,13 @@ const AdminDashboard = ({ setAuth }) => {
     try {
       const { error } = await supabase.from('master_sites').delete().eq('id', id);
       if (error) throw error;
+      const hrdIds = getHrdRecipientIds('hrd_team');
+      await sendNotifications(hrdIds.map((uid) => ({
+        userId: uid,
+        type: 'hrd',
+        message: `⚙️ ${user?.name || 'HRD'} menghapus Master Site "${name}".`,
+        taskId: null,
+      })));
       fetchData();
     } catch (error) { alert('Gagal menghapus site: ' + error.message); }
   };
@@ -441,6 +544,14 @@ const AdminDashboard = ({ setAuth }) => {
       const { error } = await supabase.from('candidates').update({ status: newStatus }).in('id', selectedIds);
       if (error) throw error;
       setCandidates(candidates.map(c => selectedIds.includes(c.id) ? { ...c, status: newStatus } : c));
+      const hrdIds = getHrdRecipientIds('hrd_team');
+      const statusLabel = newStatus === 'INTI' ? 'lulus menjadi Karyawan INTI' : `dipindahkan ke ${newStatus}`;
+      await sendNotifications(hrdIds.map((uid) => ({
+        userId: uid,
+        type: 'hrd',
+        message: `✅ ${user?.name || 'HRD'} memproses ${selectedIds.length} kandidat (${statusLabel}).`,
+        taskId: null,
+      })));
       setSelectedIds([]); alert(`Berhasil memindahkan ${selectedIds.length} kandidat ke ${newStatus}.`);
     } catch (error) { alert('Gagal update massal: ' + error.message); }
   };
