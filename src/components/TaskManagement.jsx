@@ -2390,7 +2390,20 @@ export default function TaskManagement() {
       return;
     }
     if (notif.type === 'applicant' || notif.type === 'hrd') {
-      navigate('/recruitment-admin');
+      if (currentUser?.has_portal_access === true || currentUser?.role === 'admin') {
+        const msgLower = String(notif.message || '').toLowerCase();
+        if (notif.type === 'applicant') {
+          navigate('/recruitment-admin?tab=recruitment');
+        } else if (msgLower.includes('absensi') || msgLower.includes('kpi')) {
+          navigate('/recruitment-admin?tab=attendance');
+        } else if (msgLower.includes('master site') || msgLower.includes('jam ')) {
+          navigate('/recruitment-admin?tab=settings');
+        } else {
+          navigate('/recruitment-admin?tab=hris');
+        }
+      } else {
+        navigate('/');
+      }
       return;
     }
     if (notif.type === 'finance') {

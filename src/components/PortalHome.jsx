@@ -832,46 +832,6 @@ const PortalHome = () => {
       syncChannel.onmessage = () => fetchNotifications();
     }
 
-    // Listener Realtime Pelamar Baru (khusus akun Admin / HRD / Recruitment)
-    const canSeeApplicants = user.role === 'admin' || user.can_access_recruitment === true || user.has_portal_access === true;
-    let applicantChannel = null;
-
-    if (canSeeApplicants) {
-      applicantChannel = supabase
-        .channel(`portal-realtime-applicants-${user.id}`)
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'candidates' }, async (payload) => {
-          const cand = payload.new;
-          if (!cand || (cand.status && cand.status !== 'PENDING')) return;
-
-          const dedupKey = `cand_seen_${user.id}_${cand.id}`;
-          if (localStorage.getItem(dedupKey)) return;
-
-          const msg = `👤 Pelamar Baru: ${cand.nama_lengkap || 'Kandidat Baru'} (${cand.posisi_jabatan || cand.bidang_jasa || 'Umum'})`;
-
-          const { data: exist } = await supabase
-            .from('notifications')
-            .select('id')
-            .eq('userId', Number(user.id))
-            .eq('type', 'applicant')
-            .ilike('message', `%${cand.nama_lengkap || ''}%`)
-            .limit(1);
-
-          if (!exist || exist.length === 0) {
-            const res = await sendNotifications([{
-              userId: user.id,
-              type: 'applicant',
-              message: msg,
-              taskId: null,
-            }]);
-            if (res.success) localStorage.setItem(dedupKey, '1');
-          } else {
-            localStorage.setItem(dedupKey, '1');
-          }
-          fetchNotifications();
-        })
-        .subscribe();
-    }
-
     // Fallback polling 10 detik agar tetap realtime walau websocket sempat putus
     const fastPollInterval = setInterval(() => {
       fetchNotifications();
@@ -886,7 +846,6 @@ const PortalHome = () => {
 
     return () => {
       supabase.removeChannel(notifChannel);
-      if (applicantChannel) supabase.removeChannel(applicantChannel);
       if (syncChannel) syncChannel.close();
       clearInterval(fastPollInterval);
       clearInterval(reminderInterval);
@@ -948,7 +907,21 @@ const PortalHome = () => {
       if (notif.type === 'mail') {
         navigate('/communication');
       } else if (notif.type === 'applicant' || notif.type === 'hrd') {
-        navigate('/recruitment-admin');
+        if (canAccessRecruitment()) {
+          const msgLower = String(notif.message || '').toLowerCase();
+          if (notif.type === 'applicant') {
+            navigate('/recruitment-admin?tab=recruitment');
+          } else if (msgLower.includes('absensi') || msgLower.includes('kpi')) {
+            navigate('/recruitment-admin?tab=attendance');
+          } else if (msgLower.includes('master site') || msgLower.includes('jam ')) {
+            navigate('/recruitment-admin?tab=settings');
+          } else {
+            navigate('/recruitment-admin?tab=hris');
+          }
+        } else {
+          // Karyawan biasa tanpa akses HRD: tetap di Portal Home & refresh kartu profil/KPI
+          refreshUserData();
+        }
       } else if (notif.type === 'payslip') {
         handleOpenPayslipsModal();
       } else if (notif.type === 'finance') {
