@@ -583,6 +583,15 @@ const AdminDashboard = ({ setAuth }) => {
       const { error } = await supabase.from('candidates').update({ status: newStatus }).eq('id', id);
       if (error) throw error;
       setCandidates(candidates.map(c => c.id === id ? { ...c, status: newStatus } : c));
+      const targetCand = candidates.find((c) => c.id === id);
+      const hrdIds = getHrdRecipientIds('hrd_team');
+      const statusLabel = newStatus === 'INTI' ? 'LULUS (Karyawan INTI)' : newStatus;
+      await sendNotifications(hrdIds.map((uid) => ({
+        userId: uid,
+        type: 'hrd',
+        message: `✅ ${user?.name || 'HRD'} mengubah status kandidat "${targetCand?.nama_lengkap || '-'}" menjadi ${statusLabel}.`,
+        taskId: null,
+      })));
       setSelectedCandidate(null); setIsEditingProfile(false);
     } catch (error) { alert('Gagal mengupdate status: ' + error.message); }
   };
