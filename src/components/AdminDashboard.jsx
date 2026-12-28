@@ -1126,6 +1126,14 @@ const AdminDashboard = ({ setAuth }) => {
         } else {
             await supabase.from('hrd_settings').insert([{ setting_type: 'SITE_TIME', setting_data: newConfig }]);
         }
+        await sendNotifications(
+          getHrdRecipientIds('hrd_team').map((uid) => ({
+            userId: uid,
+            type: 'hrd',
+            message: `⚙️ ${user?.name || 'HRD'} mengubah jam ${field} site "${siteName}" menjadi ${value}.`,
+            taskId: null,
+          }))
+        );
     } catch (err) { console.error("Gagal menyimpan konfigurasi jam site:", err); }
   };
 
@@ -1361,47 +1369,169 @@ const AdminDashboard = ({ setAuth }) => {
 
   const handleDeleteAttClick = async (nik, rIdx) => {
     const empData = attendanceData.find(item => item.nik === nik);
-    const recordId = empData?.records[rIdx]?.id;
+    const rec = empData?.records[rIdx];
+    const recordId = rec?.id;
     if (!recordId) return;
 
     if (user?.role === 'admin') {
-        if(window.confirm('Hapus data absen ini secara PERMANEN dari Database?')) {
-            try {
-                setLoading(true);
-                const { error } = await supabase.from('hrd_attendance_records').delete().eq('id', recordId);
-                if (error) throw error;
-                alert("Data berhasil dihapus.");
-                fetchData();
-            } catch (err) { alert("Gagal hapus: " + err.message); } finally { setLoading(false); }
+      if (window.confirm('Hapus data absen ini secara PERMANEN dari Database?')) {
+        try {
+          setLoading(true);
+          const { error } = await supabase.from('hrd_attendance_records').delete().eq('id', recordId);
+          if (error) throw error;
+
+          // Bersihkan juga jika ada pengajuan approval pending untuk record ini
+          await supabase.from('hrd_attendance_delete_requests').delete().eq('attendance_id', recordId);
+
+          const erpUser = findErpUser(empData.nik, empData.nama);
+          if (erpUser && String(erpUser.id) !== String(user.id)) {
+            await sendNotifications([{
+              userId: erpUser.id,
+              type: 'hrd',
+              message: `🗑️ Data absensi Anda tanggal ${rec.tanggal} telah dihapus oleh Admin (${user.name}).`,
+              taskId: null,
+            }]);
+          }
+
+          alert("Data berhasil dihapus.");
+          fetchData();
+        } catch (err) {
+          alert("Gagal hapus: " + err.message);
+        } finally {
+          setLoading(false);
         }
+      }
     } else {
-        // Jika bukan admin, hanya simulasi di UI untuk minta approval
-        if(window.confirm('Anda bukan Admin. Kirim permohonan hapus data ini ke Admin untuk approval?')) {
-            setPendingDeletes([...pendingDeletes, { nik, rIdx, recordId }]);
-            alert('Permohonan hapus (Approval) telah dikirim ke Admin.');
+      const alreadyPending = pendingDeletes.some(p => String(p.attendance_id) === String(recordId));
+      if (alreadyPending) {
+        alert('Permohonan hapus untuk data absensi ini sudah dikirim dan sedang menunggu approval Admin.');
+        return;
+      }
+
+      if (window.confirm('Anda bukan Admin. Kirim permohonan hapus data absensi ini ke Admin untuk approval?')) {
+        try {
+          setLoading(true);
+          const reqPayload = {
+            attendance_id: recordId,
+            nik_karyawan: empData.nik,
+            nama_karyawan: empData.nama,
+            tanggal: rec.tanggal,
+            jam_masuk: rec.jamMasuk || '-',
+            jam_keluar: rec.jamKeluar || '-',
+            keterangan: rec.keterangan_asli || '-',
+            requester_id: user.id,
+            requester_name: user.name,
+            status: 'PENDING',
+          };
+
+          const { data: insertedReq, error } = await supabase
+            .from('hrd_attendance_delete_requests')
+            .insert([reqPayload])
+            .select()
+            .single();
+
+          if (error) throw error;
+          if (insertedReq) setPendingDeletes(prev => [insertedReq, ...prev]);
+
+          // #10: Kirim notifikasi permohonan approval ke seluruh Admin
+          const adminIds = getHrdRecipientIds('admins');
+          await sendNotifications(
+            adminIds.map((uid) => ({
+              userId: uid,
+              type: 'hrd',
+              message: `⚠️ Approval Hapus Absensi: ${user.name} mengajukan hapus absensi milik ${empData.nama} (${rec.tanggal}). Klik untuk meninjau.`,
+              taskId: null,
+            }))
+          );
+
+          alert('Permohonan hapus (Approval) telah disimpan dan dikirimkan notifikasi ke Admin.');
+        } catch (err) {
+          alert('Gagal mengirim permohonan hapus: ' + err.message);
+        } finally {
+          setLoading(false);
         }
+      }
     }
   };
 
-  const handleApproveDelete = async (nik, rIdx) => {
-    if (user?.role !== 'admin') return;
-    const req = pendingDeletes.find(p => p.nik === nik && p.rIdx === rIdx);
-    if (!req) return;
+  const handleApproveDelete = async (reqObj) => {
+    if (user?.role !== 'admin' || !reqObj) return;
+    if (!window.confirm(`Setujui dan HAPUS PERMANEN absensi milik ${reqObj.nama_karyawan} tanggal ${reqObj.tanggal}?`)) return;
 
     try {
-        setLoading(true);
-        const { error } = await supabase.from('hrd_attendance_records').delete().eq('id', req.recordId);
-        if (error) throw error;
-        alert('Penghapusan disetujui dan data dihilangkan permanen.');
-        setPendingDeletes(pendingDeletes.filter(p => !(p.nik === nik && p.rIdx === rIdx)));
-        fetchData();
-    } catch (err) { alert("Gagal menyetujui hapus: " + err.message); } finally { setLoading(false); }
+      setLoading(true);
+      const { error: delAttErr } = await supabase
+        .from('hrd_attendance_records')
+        .delete()
+        .eq('id', reqObj.attendance_id);
+      if (delAttErr) throw delAttErr;
+
+      const { error: updReqErr } = await supabase
+        .from('hrd_attendance_delete_requests')
+        .update({ status: 'APPROVED' })
+        .eq('id', reqObj.id);
+      if (updReqErr) throw updReqErr;
+
+      // #11: Notifikasi ke pemohon HRD & karyawan pemilik absen
+      const notifs = [];
+      if (reqObj.requester_id && String(reqObj.requester_id) !== String(user.id)) {
+        notifs.push({
+          userId: reqObj.requester_id,
+          type: 'hrd',
+          message: `✅ Permohonan hapus absensi ${reqObj.nama_karyawan} (${reqObj.tanggal}) DISETUJUI oleh Admin (${user.name}).`,
+          taskId: null,
+        });
+      }
+      const empUser = findErpUser(reqObj.nik_karyawan, reqObj.nama_karyawan);
+      if (empUser && String(empUser.id) !== String(user.id)) {
+        notifs.push({
+          userId: empUser.id,
+          type: 'hrd',
+          message: `🗑️ Data absensi Anda tanggal ${reqObj.tanggal} telah dihapus setelah disetujui Admin.`,
+          taskId: null,
+        });
+      }
+      await sendNotifications(notifs);
+
+      setPendingDeletes(prev => prev.filter(p => p.id !== reqObj.id));
+      alert('Penghapusan disetujui dan data dihilangkan permanen.');
+      fetchData();
+    } catch (err) {
+      alert('Gagal menyetujui hapus: ' + err.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleRejectDelete = (nik, rIdx) => {
-    if (user?.role !== 'admin') return;
-    setPendingDeletes(pendingDeletes.filter(p => !(p.nik === nik && p.rIdx === rIdx)));
-    alert('Permohonan hapus ditolak.');
+  const handleRejectDelete = async (reqObj) => {
+    if (user?.role !== 'admin' || !reqObj) return;
+    if (!window.confirm(`Tolak permohonan hapus absensi milik ${reqObj.nama_karyawan} (${reqObj.tanggal})?`)) return;
+
+    try {
+      setLoading(true);
+      const { error } = await supabase
+        .from('hrd_attendance_delete_requests')
+        .update({ status: 'REJECTED' })
+        .eq('id', reqObj.id);
+      if (error) throw error;
+
+      // #11: Notifikasi penolakan ke pemohon HRD
+      if (reqObj.requester_id && String(reqObj.requester_id) !== String(user.id)) {
+        await sendNotifications([{
+          userId: reqObj.requester_id,
+          type: 'hrd',
+          message: `❌ Permohonan hapus absensi ${reqObj.nama_karyawan} (${reqObj.tanggal}) DITOLAK oleh Admin (${user.name}).`,
+          taskId: null,
+        }]);
+      }
+
+      setPendingDeletes(prev => prev.filter(p => p.id !== reqObj.id));
+      alert('Permohonan hapus ditolak.');
+    } catch (err) {
+      alert('Gagal menolak permohonan: ' + err.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
   // --- FUNGSI CETAK LAPORAN KPI KE PDF ---
@@ -1444,6 +1574,14 @@ const AdminDashboard = ({ setAuth }) => {
         } else {
             await supabase.from('hrd_settings').insert([{ setting_type: 'KPI_CONFIG', setting_data: kpiConfig }]);
         }
+        await sendNotifications(
+          getHrdRecipientIds('hrd_team').map((uid) => ({
+            userId: uid,
+            type: 'hrd',
+            message: `⚙️ ${user?.name || 'HRD'} memperbarui Parameter Skor KPI Absensi (Base: ${kpiConfig.baseScore}, Mangkir: -${kpiConfig.potongMangkir}, Izin: -${kpiConfig.potongIzin}, Telat: -${kpiConfig.potongTelatPerMenit}/mnt).`,
+            taskId: null,
+          }))
+        );
         alert('Parameter KPI berhasil disimpan ke Database!'); 
         setIsKpiConfigExpanded(false);
     } catch (err) { alert("Gagal menyimpan KPI: " + err.message); }
@@ -3894,7 +4032,7 @@ const AdminDashboard = ({ setAuth }) => {
                                <input type="number" step="0.1" value={kpiConfig.potongTelatPerMenit} onChange={e => setKpiConfig({...kpiConfig, potongTelatPerMenit: e.target.value})} className="w-full text-xs font-bold text-orange-600 p-2 border border-slate-200 rounded-lg focus:outline-none focus:border-amber-500 bg-orange-50" />
                             </div>
                          </div>
-                         <button onClick={() => { localStorage.setItem('syntegra_kpi_config', JSON.stringify(kpiConfig)); alert('Parameter KPI berhasil disimpan!'); setIsKpiConfigExpanded(false); }} className="bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold px-4 py-2.5 rounded-lg flex items-center justify-center gap-2 transition w-full md:w-auto shadow-md">
+                         <button onClick={saveKpiConfigToDB} className="bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold px-4 py-2.5 rounded-lg flex items-center justify-center gap-2 transition w-full md:w-auto shadow-md">
                             <Save size={14}/> Simpan Pengaturan KPI
                          </button>
                        </div>
@@ -4010,6 +4148,62 @@ const AdminDashboard = ({ setAuth }) => {
                      </div>
                    </div>
 
+                   {/* PANEL ANTREAN APPROVAL HAPUS ABSENSI (BERBASIS DATABASE) */}
+                   {pendingDeletes.length > 0 && (
+                     <div className="mb-6 bg-rose-50 border-2 border-rose-200 rounded-2xl p-4 md:p-5 shadow-sm">
+                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3 pb-3 border-b border-rose-200/70">
+                         <h3 className="font-black text-rose-800 text-sm flex items-center gap-2">
+                           <AlertCircle size={18} className="text-rose-600 animate-pulse" />
+                           Antrean Approval Hapus Absensi ({pendingDeletes.length})
+                         </h3>
+                         <span className="text-[10px] font-black uppercase tracking-wider text-rose-600 bg-white px-2.5 py-1 rounded-lg border border-rose-200 w-fit">
+                           {user?.role === 'admin' ? 'Butuh Keputusan Admin' : 'Menunggu Persetujuan Admin'}
+                         </span>
+                       </div>
+
+                       <div className="space-y-2">
+                         {pendingDeletes.map((req) => (
+                           <div key={req.id} className="bg-white border border-rose-200 rounded-xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                             <div className="text-xs">
+                               <p className="font-black text-slate-800">
+                                 {req.nama_karyawan} <span className="text-slate-400 font-bold">(NIK: {req.nik_karyawan})</span>
+                               </p>
+                               <p className="text-[11px] text-slate-600 font-semibold mt-0.5">
+                                 Tanggal: <b className="text-slate-800">{req.tanggal}</b> • Masuk: <b>{req.jam_masuk}</b> • Keluar: <b>{req.jam_keluar}</b> • Ket: {req.keterangan}
+                               </p>
+                               <p className="text-[10px] text-rose-600 font-bold mt-1">
+                                 Diajukan oleh: {req.requester_name || 'Staff HRD'}
+                               </p>
+                             </div>
+
+                             {user?.role === 'admin' ? (
+                               <div className="flex items-center gap-2 shrink-0">
+                                 <button
+                                   type="button"
+                                   onClick={() => handleApproveDelete(req)}
+                                   className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-black shadow-sm transition"
+                                 >
+                                   Setujui & Hapus
+                                 </button>
+                                 <button
+                                   type="button"
+                                   onClick={() => handleRejectDelete(req)}
+                                   className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-4 py-2 rounded-xl text-xs font-bold transition"
+                                 >
+                                   Tolak
+                                 </button>
+                               </div>
+                             ) : (
+                               <span className="text-[10px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg w-fit">
+                                 Menunggu Approval Admin...
+                               </span>
+                             )}
+                           </div>
+                         ))}
+                       </div>
+                     </div>
+                   )}
+
                    {/* TABEL HASIL */}
                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
                      <table className="min-w-full text-left text-sm whitespace-nowrap">
@@ -4060,7 +4254,8 @@ const AdminDashboard = ({ setAuth }) => {
                                        <tbody className="divide-y divide-slate-100">
                                          {item.records.map((rec, rIdx) => {
                                            const isEditing = editingAtt?.nik === item.nik && editingAtt?.rIdx === rIdx;
-                                           const isPendingDelete = pendingDeletes.some(p => p.nik === item.nik && p.rIdx === rIdx);
+                                           const pendingReq = pendingDeletes.find(p => String(p.attendance_id) === String(rec.id));
+                                           const isPendingDelete = Boolean(pendingReq);
 
                                            return (
                                            <tr key={rIdx} className={`hover:bg-slate-50 ${isPendingDelete ? 'bg-rose-50/50' : ''}`}>
@@ -4095,8 +4290,8 @@ const AdminDashboard = ({ setAuth }) => {
                                                           <div className="flex flex-col gap-1 items-center">
                                                             <span className="text-[9px] text-rose-600 font-bold border border-rose-200 bg-white px-2 rounded-full mb-1">Menunggu Approval Hapus</span>
                                                             <div className="flex justify-center gap-1.5">
-                                                              <button onClick={() => handleApproveDelete(item.nik, rIdx)} className="bg-emerald-500 hover:bg-emerald-600 text-white px-2 py-1 rounded text-[10px] font-bold shadow-sm transition">Setuju</button>
-                                                              <button onClick={() => handleRejectDelete(item.nik, rIdx)} className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-2 py-1 rounded text-[10px] font-bold transition">Tolak</button>
+                                                              <button onClick={() => handleApproveDelete(pendingReq)} className="bg-emerald-500 hover:bg-emerald-600 text-white px-2 py-1 rounded text-[10px] font-bold shadow-sm transition">Setuju</button>
+                                                              <button onClick={() => handleRejectDelete(pendingReq)} className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-2 py-1 rounded text-[10px] font-bold transition">Tolak</button>
                                                             </div>
                                                           </div>
                                                         ) : (

@@ -798,7 +798,7 @@ const PortalHome = () => {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
         if (String(payload.new.userId) === String(user.id)) {
           fetchNotifications();
-          if (payload.new.type === 'payslip') {
+          if (payload.new.type === 'payslip' || payload.new.type === 'hrd') {
             refreshUserData();
           }
           const titleMap = {
