@@ -207,7 +207,7 @@ const FormRekrutmen = () => {
           <div className="absolute bottom-[-20%] left-[-10%] w-64 h-64 bg-white opacity-10 blur-3xl rounded-full"></div>
           
           <div className="relative z-10 flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-            <img className="bottom-[-20%] left-[-10%] w-36 h-36" src="./Logo_apps.png" alt="" />
+            <img className="bottom-[-20%] left-[-10%] w-36 h-36" src="/Logo_apps.png" alt="" />
             <div>
               <div className="inline-block px-3 py-1 bg-slate-800 rounded-full text-[10px] font-black tracking-widest uppercase mb-3 border border-yellow-400">Portal Karir Resmi</div>
               <h1 className="text-3xl md:text-4xl font-black tracking-tight mb-2">Formulir Pendaftaran</h1>

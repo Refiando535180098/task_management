@@ -24,6 +24,135 @@ const AdminDashboard = ({ setAuth }) => {
   const [loading, setLoading] = useState(true);
   const [showQR, setShowQR] = useState(false);
 
+  // Konfigurasi URL Produksi QR Rekrutmen (Anti-Localhost)
+  const PRODUCTION_APP_URL =
+    import.meta.env.VITE_PUBLIC_APP_URL || 'https://task-management-m6ut.vercel.app';
+
+  const getDefaultRecruitmentQrUrl = () => {
+    const saved = localStorage.getItem('syntegra_recruitment_qr_url');
+    if (saved && !saved.includes('localhost') && !saved.includes('127.0.0.1')) {
+      return saved;
+    }
+    const host = window.location.hostname;
+    const isLocal =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.');
+    const baseOrigin = isLocal ? PRODUCTION_APP_URL : window.location.origin;
+    return `${baseOrigin.replace(/\/+$/, '')}/FormRekrutmen`;
+  };
+
+  const [recruitmentQrUrl, setRecruitmentQrUrl] = useState(() => getDefaultRecruitmentQrUrl());
+  const [qrUrlInput, setQrUrlInput] = useState(() => getDefaultRecruitmentQrUrl());
+
+  const handleApplyQrUrl = (e) => {
+    e.preventDefault();
+    const cleanUrl = String(qrUrlInput || '').trim();
+    if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
+      alert('URL harus diawali https:// atau http://');
+      return;
+    }
+    if (cleanUrl.includes('localhost') || cleanUrl.includes('127.0.0.1')) {
+      alert('Ditolak: Jangan gunakan alamat localhost agar QR Code bisa di-scan dari HP pelamar!');
+      return;
+    }
+    setRecruitmentQrUrl(cleanUrl);
+    localStorage.setItem('syntegra_recruitment_qr_url', cleanUrl);
+    alert('URL tujuan QR Code berhasil diperbarui!');
+  };
+
+  const handleResetQrUrl = () => {
+    localStorage.removeItem('syntegra_recruitment_qr_url');
+    const defUrl = `${PRODUCTION_APP_URL.replace(/\/+$/, '')}/FormRekrutmen`;
+    setRecruitmentQrUrl(defUrl);
+    setQrUrlInput(defUrl);
+  };
+
+  // Download QR Code Polos Resolusi Tinggi (HD + Quiet Zone Putih)
+  const handleDownloadQrPlain = () => {
+    const qrCanvas = document.getElementById('qrCodeCanvas');
+    if (!qrCanvas) return alert('QR Code belum siap.');
+
+    const padding = 48;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = qrCanvas.width + padding * 2;
+    outCanvas.height = qrCanvas.height + padding * 2;
+    const ctx = outCanvas.getContext('2d');
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+    ctx.drawImage(qrCanvas, padding, padding);
+
+    outCanvas.toBlob((blob) => {
+      if (blob) saveAs(blob, 'QR_Form_Rekrutmen_HD.png');
+    }, 'image/png');
+  };
+
+  // Download Poster QR Siap Cetak A4/Standee (HD PNG dengan Judul & Instruksi Scan)
+  const handleDownloadQrPoster = () => {
+    const qrCanvas = document.getElementById('qrCodeCanvas');
+    if (!qrCanvas) return alert('QR Code belum siap.');
+
+    const W = 900;
+    const H = 1150;
+    const poster = document.createElement('canvas');
+    poster.width = W;
+    poster.height = H;
+    const ctx = poster.getContext('2d');
+
+    // Latar putih bersih + bingkai
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+
+    // Header atas warna gelap
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, W, 210);
+
+    // Garis aksen kuning emas
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(0, 210, W, 12);
+
+    // Teks Header
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = 'bold 24px Arial, sans-serif';
+    ctx.fillText('PT SATRIA WIRA SRIWIJAYA • PORTAL KARIR RESMI', W / 2, 82);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 40px Arial, sans-serif';
+    ctx.fillText('PENDAFTARAN CALON KARYAWAN', W / 2, 148);
+
+    // Kotak QR Code di tengah
+    const qrSize = 560;
+    const qrX = (W - qrSize) / 2;
+    const qrY = 285;
+
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(qrX - 24, qrY - 24, qrSize + 48, qrSize + 48);
+
+    ctx.drawImage(qrCanvas, qrX, qrY, qrSize, qrSize);
+
+    // Instruksi Scan di bawah QR
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 30px Arial, sans-serif';
+    ctx.fillText('SCAN QR CODE DENGAN KAMERA HP', W / 2, 955);
+
+    ctx.fillStyle = '#475569';
+    ctx.font = '22px Arial, sans-serif';
+    ctx.fillText('Arahkan kamera untuk langsung membuka Formulir Pendaftaran Online', W / 2, 1002);
+
+    // URL resmi di bagian paling bawah
+    ctx.fillStyle = '#0284c7';
+    ctx.font = 'bold 20px Arial, sans-serif';
+    ctx.fillText(recruitmentQrUrl, W / 2, 1075);
+
+    poster.toBlob((blob) => {
+      if (blob) saveAs(blob, 'Poster_QR_Rekrutmen_SiapCetak.png');
+    }, 'image/png');
+  };
+
   // --- STATE SISTEM PAYSLIP HRD ---
   const [selectedPayslipSite, setSelectedPayslipSite] = useState('');
   const [payslipPeriod, setPayslipPeriod] = useState(new Date().toISOString().slice(0, 7));
@@ -3662,29 +3791,115 @@ const AdminDashboard = ({ setAuth }) => {
         <div className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
 
           {showQR && (
-            <div className="bg-white p-6 rounded-[2rem] shadow-md border border-slate-200 mb-6 text-center flex flex-col items-center relative overflow-hidden max-w-4xl mx-auto animate-fade-in">
-              <div className="absolute top-0 right-0 p-4">
-                <button onClick={() => setShowQR(false)} className="text-slate-400 hover:text-slate-800 font-bold text-sm">✕</button>
-              </div>
-              <h2 className="font-black text-slate-800 text-sm md:text-base mb-1">QR Code Pendaftaran Calon Karyawan</h2>
-              <p className="text-[11px] text-slate-500 mb-4">Pelamar di site/lapangan dapat melakukan scan pada kode ini untuk mengisi formulir resmi</p>
-              <div className="p-4 border-2 border-dashed border-slate-200 rounded-3xl bg-white mb-4">
-                <QRCodeCanvas id="qrCodeCanvas" value={`${window.location.origin}/FormRekrutmen`} size={160} level={"H"} />
-              </div>
-              <button 
-                onClick={() => {
-                  const canvas = document.getElementById("qrCodeCanvas");
-                  if (canvas) {
-                    const pngUrl = canvas.toDataURL("image/png").replace("image/png", "image/octet-stream");
-                    let downloadLink = document.createElement("a");
-                    downloadLink.href = pngUrl; downloadLink.download = "QR_Pendaftaran.png";
-                    document.body.appendChild(downloadLink); downloadLink.click(); document.body.removeChild(downloadLink);
-                  }
-                }} 
-                className="bg-slate-950 hover:bg-slate-800 text-amber-400 px-5 py-2.5 rounded-xl font-bold text-xs shadow transition-all"
+            <div className="bg-white p-6 md:p-8 rounded-[2rem] shadow-lg border border-slate-200 mb-6 flex flex-col items-center relative overflow-hidden max-w-3xl mx-auto animate-fade-in">
+              <button
+                type="button"
+                onClick={() => setShowQR(false)}
+                className="absolute top-4 right-4 p-2 rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-900 transition"
+                title="Tutup"
               >
-                Download Gambar QR (PNG)
+                <X size={18} />
               </button>
+
+              <span className="text-[10px] font-black uppercase tracking-widest bg-amber-100 text-amber-800 px-3 py-1 rounded-full mb-2">
+                Direct Link Produksi (Non-Localhost)
+              </span>
+              <h2 className="font-black text-slate-900 text-base md:text-xl mb-1 text-center">
+                QR Code Pendaftaran Calon Karyawan
+              </h2>
+              <p className="text-xs text-slate-500 mb-5 text-center max-w-md">
+                Pelamar di site/lapangan cukup scan kode ini menggunakan kamera HP untuk langsung menuju halaman <b>Formulir Pendaftaran</b>.
+              </p>
+
+              {/* CANVAS QR RESOLUSI TINGGI (512px asli, tampil 220px di layar agar tajam saat di-download) */}
+              <div className="p-4 border-2 border-dashed border-slate-300 rounded-3xl bg-white shadow-inner mb-4">
+                <QRCodeCanvas
+                  id="qrCodeCanvas"
+                  value={recruitmentQrUrl}
+                  size={512}
+                  level="H"
+                  includeMargin={true}
+                  bgColor="#ffffff"
+                  fgColor="#0f172a"
+                  imageSettings={{
+                    src: '/Logo_apps.png',
+                    height: 84,
+                    width: 84,
+                    excavate: true,
+                  }}
+                  style={{ width: '220px', height: '220px', display: 'block' }}
+                />
+              </div>
+
+              {/* PREVIEW URL AKTIF & AKSI CEPAT */}
+              <div className="w-full max-w-xl bg-slate-50 border border-slate-200 rounded-2xl p-3 mb-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0 w-full">
+                  <Link2 size={15} className="text-blue-600 shrink-0" />
+                  <span className="text-xs font-mono font-bold text-slate-700 truncate select-all" title={recruitmentQrUrl}>
+                    {recruitmentQrUrl}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(recruitmentQrUrl, `Link Form Rekrutmen berhasil disalin:\n${recruitmentQrUrl}`)}
+                    className="inline-flex items-center gap-1 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1.5 rounded-lg text-[11px] font-black transition"
+                  >
+                    <Copy size={13} /> Salin Link
+                  </button>
+                  <a
+                    href={recruitmentQrUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-lg text-[11px] font-black transition"
+                  >
+                    <Eye size={13} /> Tes Link
+                  </a>
+                </div>
+              </div>
+
+              {/* PENGATURAN DOMAIN / URL KUSTOM (Jika ganti domain produksi nanti) */}
+              <form onSubmit={handleApplyQrUrl} className="w-full max-w-xl flex flex-col sm:flex-row gap-2 mb-5">
+                <input
+                  type="url"
+                  value={qrUrlInput}
+                  onChange={(e) => setQrUrlInput(e.target.value)}
+                  placeholder="https://domain-aplikasi-anda.vercel.app/FormRekrutmen"
+                  className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-700 focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="submit"
+                  className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-2 rounded-xl text-xs font-black transition shrink-0"
+                >
+                  Update QR
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetQrUrl}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-2 rounded-xl text-xs font-bold transition shrink-0 flex items-center justify-center gap-1"
+                  title="Reset ke URL Produksi Default"
+                >
+                  <RotateCcw size={13} /> Reset
+                </button>
+              </form>
+
+              {/* TOMBOL DOWNLOAD HD */}
+              <div className="flex flex-wrap items-center justify-center gap-3 w-full">
+                <button
+                  type="button"
+                  onClick={handleDownloadQrPoster}
+                  className="bg-slate-950 hover:bg-slate-800 text-amber-400 px-5 py-3 rounded-xl font-black text-xs shadow-md transition-all flex items-center gap-2"
+                >
+                  <Printer size={15} /> Download Poster Siap Cetak (HD PNG)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadQrPlain}
+                  className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 px-5 py-3 rounded-xl font-bold text-xs shadow-sm transition-all flex items-center gap-2"
+                >
+                  <Download size={15} /> Download QR Polos (HD PNG)
+                </button>
+              </div>
             </div>
           )}
 
