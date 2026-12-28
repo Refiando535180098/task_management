@@ -13,7 +13,7 @@ const Communication = () => {
   const [user, setUser] = useState(null);
   
   // Navigation & UI State
-  const [activeFolder, setActiveFolder] = useState('inbox'); // 'inbox', 'sent', 'compose', 'view'
+  const [activeFolder, setActiveFolder] = useState('inbox');
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   
