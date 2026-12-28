@@ -6,6 +6,7 @@ import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabase';
+import { sendNotifications } from '../utils/notificationHelper';
 import { Search, Download, RefreshCw, QrCode, ArrowLeft, LogOut, X, User, MapPin, Briefcase, FileText, CheckCircle2, Archive, RotateCcw, Save, UserPlus, Edit, DownloadCloud, Trash2, Building2, Map, CheckSquare, Layers, Menu, ChevronDown, ChevronRight, Settings, PlusCircle, Upload, Info, Printer, Trophy, AlertCircle, KeyRound, Link2, Copy, Eye, EyeOff, Send } from 'lucide-react';
 
 const AdminDashboard = ({ setAuth }) => {
@@ -2015,6 +2016,35 @@ const AdminDashboard = ({ setAuth }) => {
         await supabase.from('finance_payroll').delete().in('id', duplicateIdsToDelete);
       }
 
+      // Kirim notifikasi Payslip ke Portal Home karyawan yang terdaftar di ERP (user_id tidak null)
+      const payslipNotifs = [];
+
+      toInsert.forEach((item) => {
+        if (item.user_id) {
+          payslipNotifs.push({
+            userId: item.user_id,
+            type: 'payslip',
+            message: `💰 Slip Gaji periode ${formatPayslipMonthTitle(item.period_month)} Anda sudah terbit! Klik untuk melihat & unduh PDF.`,
+            taskId: null,
+          });
+        }
+      });
+
+      toUpdate.forEach((upd) => {
+        if (upd.payload?.user_id) {
+          payslipNotifs.push({
+            userId: upd.payload.user_id,
+            type: 'payslip',
+            message: `🔄 Slip Gaji periode ${formatPayslipMonthTitle(upd.payload.period_month)} Anda telah diperbarui oleh HRD.`,
+            taskId: null,
+          });
+        }
+      });
+
+      if (payslipNotifs.length > 0) {
+        await sendNotifications(payslipNotifs);
+      }
+
       setPayslipSaveSummary({ inserted: toInsert.length, updated: toUpdate.length, skipped: 0 });
       await fetchData();
 
@@ -2046,6 +2076,14 @@ const AdminDashboard = ({ setAuth }) => {
       setLoading(true);
       const { error } = await supabase.from('finance_payroll').delete().eq('id', slip.id);
       if (error) throw error;
+      if (slip.user_id) {
+        await sendNotifications([{
+          userId: slip.user_id,
+          type: 'payslip',
+          message: `⚠️ Slip Gaji periode ${formatPayslipMonthTitle(slip.period_month)} sementara ditarik/dihapus oleh HRD untuk penyesuaian.`,
+          taskId: null,
+        }]);
+      }
       setPayrollHistory(prev => prev.filter(p => p.id !== slip.id));
       setSelectedPayslipIds(prev => prev.filter(id => id !== slip.id));
       alert('Data payslip berhasil dihapus.');
@@ -2067,8 +2105,24 @@ const AdminDashboard = ({ setAuth }) => {
 
     try {
       setLoading(true);
+      const deletedSlipsWithUser = payrollHistory.filter(
+        p => selectedPayslipIds.includes(p.id) && p.user_id
+      );
+
       const { error } = await supabase.from('finance_payroll').delete().in('id', selectedPayslipIds);
       if (error) throw error;
+
+      if (deletedSlipsWithUser.length > 0) {
+        await sendNotifications(
+          deletedSlipsWithUser.map(slip => ({
+            userId: slip.user_id,
+            type: 'payslip',
+            message: `⚠️ Slip Gaji periode ${formatPayslipMonthTitle(slip.period_month)} sementara ditarik/dihapus oleh HRD untuk penyesuaian.`,
+            taskId: null,
+          }))
+        );
+      }
+
       setPayrollHistory(prev => prev.filter(p => !selectedPayslipIds.includes(p.id)));
       setSelectedPayslipIds([]);
       alert(`${selectedPayslipIds.length} data payslip berhasil dihapus.`);
@@ -2112,6 +2166,15 @@ const AdminDashboard = ({ setAuth }) => {
         .eq('id', slip.id);
 
       if (error) throw error;
+
+      if (slip.user_id) {
+        await sendNotifications([{
+          userId: slip.user_id,
+          type: 'payslip',
+          message: `🔐 Kode akses link Slip Gaji periode ${formatPayslipMonthTitle(slip.period_month)} Anda telah diperbarui oleh HRD.`,
+          taskId: null,
+        }]);
+      }
 
       setPayrollHistory(prev => prev.map(p => p.id === slip.id ? { ...p, access_password: newPwd } : p));
       setEditingPasswordSlipId(null);

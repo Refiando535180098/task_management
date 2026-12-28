@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabase';
+import { sendNotifications, broadcastNotifSync } from '../utils/notificationHelper';
 import { 
   Inbox, Send, Edit3, Paperclip, Link as LinkIcon, ArrowLeft, 
   Search, Users, User, Clock, CheckCheck, FileText, X, AlertCircle,
@@ -21,6 +22,7 @@ const Communication = () => {
   const [viewingMessage, setViewingMessage] = useState(null);
   const [allUsers, setAllUsers] = useState([]);
   const [availableTasks, setAvailableTasks] = useState([]);
+  const [unreadInboxCount, setUnreadInboxCount] = useState(0);
   
   // Compose Form State
   const [formTo, setFormTo] = useState([]);
@@ -50,12 +52,51 @@ const Communication = () => {
     fetchTasks(session.id);
   }, []);
 
-  useEffect(() => {
-    if (user) {
-      if (activeFolder === 'inbox') fetchInbox();
-      else if (activeFolder === 'sent') fetchSent();
+  // Hitung total pesan masuk yang belum dibaca secara realtime (untuk side menu)
+  const fetchUnreadInboxCount = async (uid = user?.id) => {
+    if (!uid) return;
+    const { count, error } = await supabase
+      .from('portal_message_recipients')
+      .select('id', { count: 'exact', head: true })
+      .eq('recipient_id', Number(uid))
+      .eq('is_read', false)
+      .eq('is_deleted', false);
+
+    if (!error && typeof count === 'number') {
+      setUnreadInboxCount(count);
     }
+  };
+
+  useEffect(() => {
+    if (!user?.id) return;
+    fetchUnreadInboxCount(user.id);
+    if (activeFolder === 'inbox') fetchInbox();
+    else if (activeFolder === 'sent') fetchSent();
   }, [user, activeFolder]);
+
+  // Listener Realtime: update angka pesan belum dibaca & inbox otomatis saat ada pesan baru masuk
+  useEffect(() => {
+    if (!user?.id) return;
+
+    const mailChannel = supabase
+      .channel(`comms-unread-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'portal_message_recipients' },
+        (payload) => {
+          const recId = payload.new?.recipient_id ?? payload.old?.recipient_id;
+          if (!recId || String(recId) === String(user.id)) {
+            fetchUnreadInboxCount(user.id);
+            if (activeFolder === 'inbox') fetchInbox();
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(mailChannel);
+    };
+  }, [user?.id, activeFolder]);
 
   // --- FETCH DATA FUNCTIONS ---
   const fetchUsers = async () => {
@@ -124,9 +165,49 @@ const Communication = () => {
   const handleOpenMessage = async (msg) => {
     setViewingMessage(msg);
     setActiveFolder('view');
-    
+
     if (msg.recipient_id && !msg.is_read) {
-      await supabase.from('portal_message_recipients').update({ is_read: true, read_at: new Date() }).eq('id', msg.recipient_id);
+      const { error } = await supabase
+        .from('portal_message_recipients')
+        .update({ is_read: true, read_at: new Date().toISOString() })
+        .eq('id', msg.recipient_id);
+
+      if (!error) {
+        setMessages(prev => prev.map(m => m.recipient_id === msg.recipient_id ? { ...m, is_read: true } : m));
+        setUnreadInboxCount(prev => Math.max(0, prev - 1));
+
+        // 1. Auto-read notifikasi mail terkait di tabel notifications agar badge Portal Home langsung sinkron
+        const { data: unreadMailNotifs } = await supabase
+          .from('notifications')
+          .select('id, message')
+          .eq('userId', Number(user.id))
+          .eq('type', 'mail')
+          .eq('read_status', false);
+
+        if (unreadMailNotifs && unreadMailNotifs.length > 0) {
+          const matchedIds = unreadMailNotifs
+            .filter(n => msg.subject && String(n.message || '').includes(msg.subject))
+            .map(n => n.id);
+
+          if (matchedIds.length > 0) {
+            await supabase
+              .from('notifications')
+              .update({ read_status: true })
+              .in('id', matchedIds);
+            broadcastNotifSync();
+          }
+        }
+
+        // 2. Kirim Read Receipt ke pengirim pesan asli
+        if (msg.sender_id && String(msg.sender_id) !== String(user.id)) {
+          await sendNotifications([{
+            userId: msg.sender_id,
+            type: 'mail',
+            message: `👁️ ${user.name} telah membaca pesan Anda: "${msg.subject}"`,
+            taskId: msg.linked_task_id || null,
+          }]);
+        }
+      }
     }
   };
 
@@ -223,9 +304,41 @@ const Communication = () => {
       const { error: recErr } = await supabase.from('portal_message_recipients').insert(recipientPayloads);
       if (recErr) throw recErr;
 
-      // Kirim notifikasi ke Portal Home untuk semua penerima (TO, CC, BCC)
-      const uniqueRecipientIds = [...new Set([...formTo, ...formCc, ...formBcc])]
-        .filter(id => String(id) !== String(user.id));
+      // Kirim notifikasi ke Portal Home (bedakan TO/CC/BCC, Reply/Forward, lampiran & tautan task)
+      const subjectTrim = String(subject || '').trim();
+      const lowerSubj = subjectTrim.toLowerCase();
+      const actionPrefix = lowerSubj.startsWith('re:')
+        ? '↩️ Balasan'
+        : lowerSubj.startsWith('fwd:')
+        ? '↪️ Pesan Diteruskan'
+        : '✉️ Pesan Internal';
+
+      const extraTags = [];
+      if (fileUrl) extraTags.push('Lampiran File');
+      if (linkedTask?.id) extraTags.push('Tautan Task');
+      const extraSuffix = extraTags.length > 0 ? ` [${extraTags.join(' + ')}]` : '';
+
+      // Prioritas peran penerima agar tidak dobel: TO > CC > BCC
+      const recipientRoleMap = new Map();
+      formBcc.forEach(id => recipientRoleMap.set(String(id), 'BCC'));
+      formCc.forEach(id => recipientRoleMap.set(String(id), 'CC'));
+      formTo.forEach(id => recipientRoleMap.set(String(id), 'TO'));
+
+      const mailNotifs = [];
+      recipientRoleMap.forEach((roleType, rid) => {
+        if (rid === String(user.id)) return;
+        const roleTag = roleType === 'TO' ? '' : ` [${roleType}]`;
+        mailNotifs.push({
+          userId: Number(rid),
+          type: 'mail',
+          message: `${actionPrefix}${roleTag} dari ${user.name}: "${subjectTrim}"${extraSuffix}`,
+          taskId: linkedTask?.id || null,
+        });
+      });
+
+      if (mailNotifs.length > 0) {
+        await sendNotifications(mailNotifs);
+      }
 
       if (uniqueRecipientIds.length > 0) {
         const timeNow = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
@@ -285,12 +398,39 @@ const Communication = () => {
           </button>
           
           <div className="space-y-1">
-            <button onClick={() => setActiveFolder('inbox')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-bold text-sm ${activeFolder === 'inbox' ? 'bg-indigo-500/10 text-indigo-400' : 'hover:bg-slate-800'}`}>
-              <Inbox size={18} /> Kotak Masuk
+            <button onClick={() => setActiveFolder('inbox')} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all font-bold text-sm ${activeFolder === 'inbox' ? 'bg-indigo-500/10 text-indigo-400' : 'hover:bg-slate-800'}`}>
+              <span className="flex items-center gap-3"><Inbox size={18} /> Kotak Masuk</span>
+              {unreadInboxCount > 0 && (
+                <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse">
+                  {unreadInboxCount}
+                </span>
+              )}
             </button>
             <button onClick={() => setActiveFolder('sent')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-bold text-sm ${activeFolder === 'sent' ? 'bg-indigo-500/10 text-indigo-400' : 'hover:bg-slate-800'}`}>
               <Send size={18} /> Pesan Terkirim
             </button>
+          </div>
+
+          {/* PENANDA JUMLAH PESAN BELUM DIBACA DI SIDE MENU */}
+          <div
+            onClick={() => setActiveFolder('inbox')}
+            className={`mt-6 p-3.5 rounded-xl border cursor-pointer transition-all flex items-center justify-between gap-2 ${
+              unreadInboxCount > 0
+                ? 'bg-red-500/10 border-red-500/30 hover:bg-red-500/20'
+                : 'bg-slate-800/60 border-slate-800 hover:bg-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${unreadInboxCount > 0 ? 'bg-red-500 animate-pulse' : 'bg-slate-600'}`}></span>
+              <span className={`text-xs font-bold truncate ${unreadInboxCount > 0 ? 'text-red-300' : 'text-slate-400'}`}>
+                Pesan belum dibaca
+              </span>
+            </div>
+            <span className={`text-xs font-black px-2.5 py-0.5 rounded-full shrink-0 ${
+              unreadInboxCount > 0 ? 'bg-red-500 text-white shadow-sm' : 'bg-slate-700 text-slate-300'
+            }`}>
+              {unreadInboxCount}
+            </span>
           </div>
         </div>
       </aside>
@@ -298,7 +438,15 @@ const Communication = () => {
       {/* MOBILE BOTTOM NAV */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-800 z-50 px-4 py-2 flex justify-around shadow-2xl">
         <button onClick={() => navigate('/')} className="flex flex-col items-center gap-1 text-slate-400"><ArrowLeft size={20}/><span className="text-[9px] font-bold uppercase">Kembali</span></button>
-        <button onClick={() => setActiveFolder('inbox')} className={`flex flex-col items-center gap-1 ${activeFolder==='inbox'?'text-indigo-400':'text-slate-400'}`}><Inbox size={20}/><span className="text-[9px] font-bold uppercase">Inbox</span></button>
+        <button onClick={() => setActiveFolder('inbox')} className={`relative flex flex-col items-center gap-1 ${activeFolder==='inbox'?'text-indigo-400':'text-slate-400'}`}>
+          <Inbox size={20}/>
+          {unreadInboxCount > 0 && (
+            <span className="absolute -top-1 -right-2 bg-red-500 text-white text-[9px] font-black min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full">
+              {unreadInboxCount}
+            </span>
+          )}
+          <span className="text-[9px] font-bold uppercase">Inbox</span>
+        </button>
         <button onClick={() => { setActiveFolder('compose'); setSubject(''); setBody(''); }} className="flex flex-col items-center gap-1 text-indigo-400 -mt-4 bg-slate-900 p-2 rounded-full border border-slate-800 shadow-lg"><div className="bg-indigo-600 p-2 rounded-full text-white"><Edit3 size={20}/></div></button>
         <button onClick={() => setActiveFolder('sent')} className={`flex flex-col items-center gap-1 ${activeFolder==='sent'?'text-indigo-400':'text-slate-400'}`}><Send size={20}/><span className="text-[9px] font-bold uppercase">Terkirim</span></button>
       </div>

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+const [searchParams, setSearchParams] = useSearchParams();
 import { 
   ClipboardList, Users, LogOut, Settings, X, Search, LayoutDashboard, ImagePlus, 
   Trash2, Calendar, UserCircle, RefreshCw, KeyRound, ShieldAlert, Bell, BellOff, // <-- Tambahkan BellOff
@@ -797,6 +798,9 @@ const PortalHome = () => {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
         if (String(payload.new.userId) === String(user.id)) {
           fetchNotifications();
+          if (payload.new.type === 'payslip') {
+            refreshUserData();
+          }
           const titleMap = {
             mail: 'Pesan Internal Baru',
             chat: 'Chat Tugas Baru',
@@ -894,6 +898,39 @@ const PortalHome = () => {
   const unreadMailCount = notifications.filter(n => !n.read_status && n.type === 'mail').length;
   const unreadHrdCount = notifications.filter(n => !n.read_status && ['applicant', 'hrd'].includes(n.type)).length;
 
+  const unreadPayslipCount = notifications.filter(n => !n.read_status && n.type === 'payslip').length;
+
+  // Buka Modal Slip Gaji + refresh data slip + otomatis tandai notif payslip sudah dibaca
+  const handleOpenPayslipsModal = async () => {
+    setShowMyPayslipsModal(true);
+    refreshUserData();
+
+    if (!user?.id) return;
+    const unreadPayslipIds = notifications
+      .filter(n => !n.read_status && n.type === 'payslip')
+      .map(n => n.id);
+
+    if (unreadPayslipIds.length > 0) {
+      setNotifications(prev =>
+        prev.map(n => unreadPayslipIds.includes(n.id) ? { ...n, read_status: true } : n)
+      );
+      await supabase
+        .from('notifications')
+        .update({ read_status: true })
+        .in('id', unreadPayslipIds);
+      broadcastNotifSync();
+    }
+  };
+
+  // Jika diarahkan dari lonceng mirror TaskManagement (?openPayslip=1), langsung buka modal Slip Gaji
+  useEffect(() => {
+    if (user?.id && searchParams.get('openPayslip') === '1') {
+      handleOpenPayslipsModal();
+      searchParams.delete('openPayslip');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [user?.id, searchParams]);
+
   const handleReadNotification = async (notif) => {
     try {
       const { error } = await supabase
@@ -913,7 +950,7 @@ const PortalHome = () => {
       } else if (notif.type === 'applicant' || notif.type === 'hrd') {
         navigate('/recruitment-admin');
       } else if (notif.type === 'payslip') {
-        setShowMyPayslipsModal(true);
+        handleOpenPayslipsModal();
       } else if (notif.type === 'finance') {
         navigate('/finance');
       } else if (notif.taskId) {
@@ -1264,7 +1301,7 @@ const PortalHome = () => {
 
           {/* MENU SLIP GAJI */}
           {(user?.can_access_payslip !== false || user?.role === 'admin' || user?.role === 'direksi') && (
-          <div onClick={() => setShowMyPayslipsModal(true)} className="group bg-white border border-slate-200 p-6 md:p-8 rounded-[2rem] hover:border-blue-500 hover:shadow-xl hover:shadow-blue-500/5 transition-all cursor-pointer relative overflow-hidden flex flex-col">
+          <div onClick={handleOpenPayslipsModal} className="group bg-white border border-slate-200 p-6 md:p-8 rounded-[2rem] hover:border-blue-500 hover:shadow-xl hover:shadow-blue-500/5 transition-all cursor-pointer relative overflow-hidden flex flex-col">
             <div className="flex justify-between items-start mb-6">
               <div className="w-12 h-12 bg-blue-500 text-white rounded-2xl flex items-center justify-center shadow-sm">
                 <FileText size={24} strokeWidth={2.5} />
@@ -1277,7 +1314,14 @@ const PortalHome = () => {
                 <span className="hidden md:inline">{menuNotifPrefs.payslip ? 'Notif Aktif' : 'Notif Mati'}</span>
               </button>
             </div>
-            <h3 className="text-lg font-black text-slate-900 mb-1">Slip Gaji Saya</h3>
+            <h3 className="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+              Slip Gaji Saya
+              {unreadPayslipCount > 0 && (
+                <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                  {unreadPayslipCount} Baru
+                </span>
+              )}
+            </h3>
             <p className="text-slate-500 text-xs md:text-sm leading-relaxed mb-6 flex-1">Lihat dan unduh riwayat slip gaji bulanan Anda yang telah diterbitkan perusahaan.</p>
             <span className="font-bold text-xs text-blue-600 group-hover:underline mt-auto">Buka Slip Gaji &rarr;</span>
           </div>

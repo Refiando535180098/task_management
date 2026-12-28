@@ -2398,7 +2398,7 @@ export default function TaskManagement() {
       return;
     }
     if (notif.type === 'payslip') {
-      navigate('/');
+      navigate('/?openPayslip=1');
       return;
     }
 
