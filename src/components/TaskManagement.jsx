@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import OneSignal from 'react-onesignal';
 import { supabase } from '../supabase';
 import html2pdf from 'html2pdf.js';
 import ExcelJS from 'exceljs';
@@ -11,8 +10,14 @@ import {
   Search, Menu, X, ChevronDown, ChevronRight, MessageSquare, Paperclip, Send, FileText,
   Image as ImageIcon, BarChart3, Download, Calendar, TrendingUp, Briefcase, Printer,
   ShieldCheck, Building, Activity, Settings, UserPlus, Edit, Trash2, Bell, Lock, Check, Filter,
-  Archive, DatabaseBackup, AlertTriangle, GripVertical, Loader2, PlusCircle, Info
+  Archive, DatabaseBackup, AlertTriangle, GripVertical, Loader2, PlusCircle, Info, MapPin, RefreshCw,
+  Mail, CreditCard, ShieldAlert
 } from 'lucide-react';
+import {
+  sendNotifications,
+  checkTaskDeadlineAndOverdue,
+  broadcastNotifSync,
+} from '../utils/notificationHelper';
 
 
 // ==========================================
@@ -62,30 +67,23 @@ export default function TaskManagement() {
   // --- PEMICU SUARA NOTIFIKASI INTERNAL ---
   const isFirstLoad = useRef(true);
 
-  // --- MINTA IZIN BROWSER UNTUK PUSH NOTIFICATION ---
-  useEffect(() => {
-    if (currentUser?.id) { 
-      OneSignal.init({
-        appId: "69d9f780-2a9f-4490-8aef-a7e8fa96fe2f", 
-      }).then(() => {
-        OneSignal.login(String(currentUser?.id)); 
-      });
-    }
-  }, [currentUser]);
+  const pendingOpenChatRef = useRef(false);
 
   useEffect(() => {
     if (!currentUser) return;
-    const currentUnread = notifications.filter(n => n.userId === currentUser.id && !n.read).length;
-    
+    const currentUnread = notifications.filter(
+      (n) => String(n.userId) === String(currentUser.id) && !n.read_status
+    ).length;
+
     if (isFirstLoad.current) {
-       isFirstLoad.current = false;
-       prevUnreadCount.current = currentUnread;
-       return; 
+      isFirstLoad.current = false;
+      prevUnreadCount.current = currentUnread;
+      return;
     }
 
     if (currentUnread > prevUnreadCount.current) {
-      const notifSound = new Audio('/Notif_suara.mp3'); 
-      notifSound.play().catch(err => console.warn("Browser butuh interaksi klik sebelum bisa memutar suara."));
+      const notifSound = new Audio('/Notif_suara.mp3');
+      notifSound.play().catch(() => {});
     }
     prevUnreadCount.current = currentUnread;
   }, [notifications, currentUser]);
@@ -184,6 +182,21 @@ export default function TaskManagement() {
 
   const [isUploading, setIsUploading] = useState(false);
 
+  // --- STATE KAMERA LIVE TIMEMARK ---
+  const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
+  const [cameraTargetMode, setCameraTargetMode] = useState('detail'); // 'detail' | 'new_task'
+  const [cameraFacingMode, setCameraFacingMode] = useState('environment'); // 'environment' (belakang) | 'user' (depan)
+  const [cameraError, setCameraError] = useState('');
+  const [isCapturingPhoto, setIsCapturingPhoto] = useState(false);
+  const [liveClock, setLiveClock] = useState(new Date());
+  const [cameraLocation, setCameraLocation] = useState({
+    address: 'Mendeteksi lokasi GPS...',
+    coordsText: '',
+    loading: false
+  });
+  const cameraVideoRef = useRef(null);
+  const cameraStreamRef = useRef(null);
+
   const [isMassUserModalOpen, setIsMassUserModalOpen] = useState(false);
   const [massUsersData, setMassUsersData] = useState([
     { nik: '', password: '', name: '', role: 'staff', division: '', position: '' },
@@ -198,9 +211,12 @@ export default function TaskManagement() {
     if (taskIdFromUrl && tasks.length > 0) {
       const taskToOpen = tasks.find(t => String(t.id) === String(taskIdFromUrl));
       if (taskToOpen) {
+        const shouldOpenChat = searchParams.get('openChat') === '1';
+        pendingOpenChatRef.current = shouldOpenChat;
         setActiveTab('tasks');
         setSelectedTask(taskToOpen);
         searchParams.delete('taskId');
+        searchParams.delete('openChat');
         setSearchParams(searchParams, { replace: true });
       }
     }
@@ -221,6 +237,33 @@ export default function TaskManagement() {
 
   const getNowStr = () => getLocalTimeWithOffset(new Date());
 
+  // Helper kirim notifikasi ke semua pihak terkait tugas (PIC + Pemberi Tugas, kecuali pelaku)
+  const notifyTaskStakeholders = async (taskObj, message, type = 'system', extraUserIds = [], taskIdOverride = undefined) => {
+    if (!taskObj || !currentUser?.id) return;
+    const assignees = getAssigneesArray(taskObj.assignedTo);
+    const targetSet = new Set([
+      ...assignees.map(Number),
+      Number(taskObj.assignedBy),
+      ...extraUserIds.map(Number),
+    ]);
+
+    const items = [];
+    targetSet.forEach((uid) => {
+      if (uid && !Number.isNaN(uid) && String(uid) !== String(currentUser.id)) {
+        items.push({
+          userId: uid,
+          type,
+          message,
+          taskId: taskIdOverride !== undefined ? taskIdOverride : taskObj.id,
+        });
+      }
+    });
+
+    if (items.length > 0) {
+      await sendNotifications(items);
+    }
+  };
+
   const formatDateTime = (val) => {
     if (!val) return '-';
     try {
@@ -232,6 +275,409 @@ export default function TaskManagement() {
       return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())} ${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
     } catch (error) {
       return val.substring(0, 16).replace('T', ' ');
+    }
+  };
+
+  // --- FUNGSI KAMERA LIVE TIMEMARK ---
+  const stopTimemarkCamera = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach(track => track.stop());
+      cameraStreamRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
+  };
+
+  const fetchTimemarkLocation = async () => {
+    setCameraLocation(prev => ({ ...prev, address: 'Mendeteksi lokasi GPS...', loading: true }));
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setCameraLocation({ address: 'Perangkat tidak mendukung GPS', coordsText: '', loading: false });
+      return;
+    }
+
+    try {
+      const position = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 8000,
+          maximumAge: 30000
+        });
+      });
+
+      const lat = position.coords.latitude;
+      const lon = position.coords.longitude;
+      const coordsText = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+      let resolvedAddress = `Koordinat: ${coordsText}`;
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=18&addressdetails=1&accept-language=id`,
+          { signal: controller.signal }
+        );
+        clearTimeout(timer);
+
+        if (res.ok) {
+          const geo = await res.json();
+          const a = geo.address || {};
+          const parts = [
+            a.road || a.pedestrian || a.neighbourhood,
+            a.suburb || a.village || a.town,
+            a.city || a.county || a.municipality,
+            a.state
+          ].filter(Boolean);
+
+          if (parts.length > 0) {
+            resolvedAddress = parts.join(', ');
+          } else if (geo.display_name) {
+            resolvedAddress = geo.display_name.split(',').slice(0, 4).join(', ');
+          }
+        }
+      } catch (geoErr) {
+        // Fallback tetap tampilkan koordinat jika koneksi reverse geocoding lambat
+      }
+
+      setCameraLocation({ address: resolvedAddress, coordsText, loading: false });
+    } catch (err) {
+      setCameraLocation({
+        address: 'Izin lokasi GPS belum aktif (aktifkan GPS di browser/HP)',
+        coordsText: '',
+        loading: false
+      });
+    }
+  };
+
+  const startTimemarkStream = async (facing) => {
+    stopTimemarkCamera();
+    setCameraError('');
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError('Browser tidak mendukung akses kamera langsung (pastikan membuka web melalui HTTPS / localhost).');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facing },
+          width: { ideal: 1280 },
+          height: { ideal: 1280 }
+        },
+        audio: false
+      });
+
+      cameraStreamRef.current = stream;
+      if (cameraVideoRef.current) {
+        cameraVideoRef.current.srcObject = stream;
+        await cameraVideoRef.current.play().catch(() => {});
+      }
+    } catch (err) {
+      // Fallback jika kamera belakang tidak ada (misal di laptop)
+      try {
+        const fallbackStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        cameraStreamRef.current = fallbackStream;
+        if (cameraVideoRef.current) {
+          cameraVideoRef.current.srcObject = fallbackStream;
+          await cameraVideoRef.current.play().catch(() => {});
+        }
+      } catch (err2) {
+        setCameraError('Gagal mengakses kamera. Pastikan izin Kamera sudah diizinkan di browser/HP Anda.');
+      }
+    }
+  };
+
+  const openTimemarkCamera = (mode) => {
+    setCameraTargetMode(mode);
+    setCameraFacingMode('environment');
+    setLiveClock(new Date());
+    setIsCameraModalOpen(true);
+    fetchTimemarkLocation();
+  };
+
+  const closeTimemarkCamera = () => {
+    stopTimemarkCamera();
+    setIsCameraModalOpen(false);
+    setCameraError('');
+  };
+
+  // Jalankan stream & jam detik live saat Modal Kamera terbuka
+  useEffect(() => {
+    if (!isCameraModalOpen) {
+      stopTimemarkCamera();
+      return;
+    }
+    startTimemarkStream(cameraFacingMode);
+    const clockTimer = setInterval(() => setLiveClock(new Date()), 1000);
+
+    return () => {
+      clearInterval(clockTimer);
+      stopTimemarkCamera();
+    };
+  }, [isCameraModalOpen, cameraFacingMode]);
+
+  // Helper gambar kotak sudut melengkung di Canvas (aman di semua Android WebView)
+  const drawCanvasRoundedRect = (ctx, x, y, w, h, r) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  };
+
+  // Helper memecah alamat panjang agar rapi di dalam watermark Canvas
+  const wrapCanvasLines = (ctx, text, maxWidth, maxLines = 2) => {
+    const words = String(text || '').split(' ');
+    const lines = [];
+    let current = '';
+
+    for (let i = 0; i < words.length; i++) {
+      const testLine = current ? `${current} ${words[i]}` : words[i];
+      if (ctx.measureText(testLine).width > maxWidth && current) {
+        lines.push(current);
+        current = words[i];
+        if (lines.length === maxLines - 1) {
+          const rest = words.slice(i).join(' ');
+          let trimmed = rest;
+          while (ctx.measureText(trimmed + '...').width > maxWidth && trimmed.length > 5) {
+            trimmed = trimmed.slice(0, -1);
+          }
+          lines.push(trimmed === rest ? rest : `${trimmed}...`);
+          return lines;
+        }
+      } else {
+        current = testLine;
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  };
+
+  // Tangkap Foto dari Video -> Burn-in Timemark (Logo, Jam, Hari/Tanggal, Lokasi) -> Upload ke Supabase
+  const handleCaptureTimemarkPhoto = async () => {
+    const video = cameraVideoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      return alert('Kamera belum siap. Tunggu 1 detik lalu coba lagi.');
+    }
+
+    setIsCapturingPhoto(true);
+    try {
+      // Pertahankan rasio asli (portrait tetap portrait, landscape tetap landscape) dengan batas maksimal 1600px agar ringan
+      const maxDim = 1600;
+      let canvasW = video.videoWidth;
+      let canvasH = video.videoHeight;
+      if (Math.max(canvasW, canvasH) > maxDim) {
+        const scale = maxDim / Math.max(canvasW, canvasH);
+        canvasW = Math.round(canvasW * scale);
+        canvasH = Math.round(canvasH * scale);
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = canvasW;
+      canvas.height = canvasH;
+      const ctx = canvas.getContext('2d');
+
+      // 1. Gambar frame foto dari kamera
+      ctx.drawImage(video, 0, 0, canvasW, canvasH);
+
+      // 2. Muat Logo Perusahaan untuk di-stempel ke foto
+      const logoImg = await new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = '/Logo_apps.png';
+      });
+
+      // 3. Siapkan teks Timemark
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} WIB`;
+      const dateStr = now.toLocaleDateString('id-ID', {
+        weekday: 'long',
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric'
+      });
+      const brandStr = String(sysConfig.brandName || 'SYNTEGRA SERVICES').toUpperCase();
+      const locStr = cameraLocation.address || 'Lokasi tidak tercatat';
+      const picStr = `PIC: ${currentUser?.name || '-'}${cameraLocation.coordsText ? `  •  GPS: ${cameraLocation.coordsText}` : ''}`;
+
+      // 4. Ukuran proporsional terhadap dimensi foto (bagus di portrait maupun landscape)
+      const base = Math.min(canvasW, canvasH);
+      const outerMargin = Math.max(14, Math.round(base * 0.028));
+      const innerPad = Math.max(12, Math.round(base * 0.022));
+      const accentW = Math.max(5, Math.round(base * 0.008));
+      const logoBoxSize = Math.max(46, Math.round(base * 0.11));
+      const gapLogoText = Math.max(12, Math.round(base * 0.02));
+
+      const brandSize = Math.max(12, Math.round(base * 0.022));
+      const timeSize = Math.max(20, Math.round(base * 0.044));
+      const dateSize = Math.max(13, Math.round(base * 0.024));
+      const locSize = Math.max(11, Math.round(base * 0.020));
+      const picSize = Math.max(10, Math.round(base * 0.017));
+
+      const boxW = Math.min(canvasW - outerMargin * 2, Math.round(canvasW * 0.94));
+      const textStartX = outerMargin + accentW + innerPad + logoBoxSize + gapLogoText;
+      const textMaxW = (outerMargin + boxW - innerPad) - textStartX;
+
+      ctx.font = `600 ${locSize}px Arial, sans-serif`;
+      const locLines = wrapCanvasLines(ctx, locStr, textMaxW, 2);
+
+      const lineGap = Math.round(base * 0.009);
+      const textBlockH =
+        brandSize + lineGap +
+        timeSize + lineGap +
+        dateSize + lineGap +
+        (locLines.length * (locSize + 4)) + lineGap +
+        picSize;
+
+      const boxH = Math.max(logoBoxSize + innerPad * 2, textBlockH + innerPad * 2);
+      const boxX = outerMargin;
+      const boxY = canvasH - outerMargin - boxH;
+
+      // 5. Gambar kotak Timemark semi-transparan gelap + garis aksen emas di kiri
+      ctx.save();
+      drawCanvasRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.round(base * 0.018));
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+
+      // Garis aksen emas (khas Timemark)
+      ctx.save();
+      drawCanvasRoundedRect(ctx, boxX, boxY, accentW + 2, boxH, 4);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fill();
+      ctx.restore();
+
+      // Kotak putih & Logo Perusahaan
+      const logoX = boxX + accentW + innerPad;
+      const logoY = boxY + Math.round((boxH - logoBoxSize) / 2);
+      ctx.save();
+      drawCanvasRoundedRect(ctx, logoX, logoY, logoBoxSize, logoBoxSize, Math.round(logoBoxSize * 0.16));
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+
+      if (logoImg) {
+        const logoPad = Math.round(logoBoxSize * 0.12);
+        const avail = logoBoxSize - logoPad * 2;
+        const ratio = Math.min(avail / logoImg.width, avail / logoImg.height);
+        const drawW = logoImg.width * ratio;
+        const drawH = logoImg.height * ratio;
+        ctx.drawImage(
+          logoImg,
+          logoX + (logoBoxSize - drawW) / 2,
+          logoY + (logoBoxSize - drawH) / 2,
+          drawW,
+          drawH
+        );
+      }
+
+      // 6. Tulis teks Timemark ke Canvas
+      ctx.textBaseline = 'top';
+      let cursorY = boxY + innerPad;
+
+      // Nama Perusahaan
+      ctx.font = `900 ${brandSize}px Arial, sans-serif`;
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText(brandStr, textStartX, cursorY);
+      cursorY += brandSize + lineGap;
+
+      // Jam Besar
+      ctx.font = `900 ${timeSize}px Arial, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(timeStr, textStartX, cursorY);
+      cursorY += timeSize + lineGap;
+
+      // Hari & Tanggal
+      ctx.font = `700 ${dateSize}px Arial, sans-serif`;
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillText(dateStr, textStartX, cursorY);
+      cursorY += dateSize + lineGap;
+
+      // Alamat Lokasi (maks 2 baris)
+      ctx.font = `600 ${locSize}px Arial, sans-serif`;
+      ctx.fillStyle = '#cbd5e1';
+      locLines.forEach(line => {
+        ctx.fillText(line, textStartX, cursorY);
+        cursorY += locSize + 4;
+      });
+      cursorY += Math.round(lineGap * 0.6);
+
+      // PIC & GPS
+      ctx.font = `600 ${picSize}px Arial, sans-serif`;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(picStr, textStartX, cursorY);
+
+      // 7. Konversi Canvas menjadi Blob JPEG & Upload ke Supabase Storage
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86));
+      if (!blob) throw new Error('Gagal memproses gambar dari kamera.');
+
+      const timestampMs = Date.now();
+      const storageName = `timemark_${timestampMs}_${currentUser.id}.jpg`;
+      const displayName = `Timemark_${pad(now.getDate())}${pad(now.getMonth() + 1)}${now.getFullYear()}_${pad(now.getHours())}${pad(now.getMinutes())}.jpg`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('task-attachments')
+        .upload(storageName, blob, { contentType: 'image/jpeg' });
+      if (uploadError) throw uploadError;
+
+      const { data: publicUrlData } = supabase.storage
+        .from('task-attachments')
+        .getPublicUrl(storageName);
+
+      const newAttachmentObj = {
+        id: timestampMs,
+        name: displayName,
+        url: publicUrlData.publicUrl,
+        type: 'image/jpeg',
+        uploaderId: currentUser.id,
+        uploadedAt: getNowStr(),
+        locationAddress: locStr
+      };
+
+      // 8. Simpan ke Target yang sesuai ('detail' atau 'new_task')
+      if (cameraTargetMode === 'detail' && selectedTask) {
+        const currentAttachments = Array.isArray(selectedTask.attachments) ? selectedTask.attachments : [];
+        const updatedAttachments = [...currentAttachments, newAttachmentObj];
+
+        const { error: updateError } = await supabase
+          .from('initial_tasks')
+          .update({ attachments: updatedAttachments })
+          .eq('id', selectedTask.id);
+        if (updateError) throw updateError;
+
+        const updatedTask = { ...selectedTask, attachments: updatedAttachments };
+        setSelectedTask(updatedTask);
+        setTasks(prev => prev.map(t => t.id === selectedTask.id ? updatedTask : t));
+
+        // Kirim notifikasi lampiran baru (Foto Timemark)
+        await notifyTaskStakeholders(
+          selectedTask,
+          `📷 ${currentUser.name} mengunggah foto Timemark baru pada tugas "${selectedTask.title}"`,
+          'system'
+        );
+      } else {
+        setCleaningPhotos(prev => [...prev, newAttachmentObj]);
+      }
+
+      closeTimemarkCamera();
+    } catch (err) {
+      alert('Gagal mengambil/upload foto Timemark: ' + err.message);
+    } finally {
+      setIsCapturingPhoto(false);
     }
   };
 
@@ -281,22 +727,11 @@ export default function TaskManagement() {
         setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
 
         // NOTIFIKASI UPLOAD LAMPIRAN BUKTI
-        const assignees = getAssigneesArray(selectedTask.assignedTo);
-        const relevantUserIds = new Set([...assignees, selectedTask.assignedBy]);
-        const notifsToInsert = [];
-        
-        relevantUserIds.forEach(targetUserId => {
-          if (targetUserId && String(targetUserId) !== String(currentUser.id)) {
-             notifsToInsert.push({
-                userId: targetUserId,
-                type: 'system',
-                message: `📎 ${currentUser.name} menambahkan dokumen/foto baru pada tugas "${selectedTask.title}"`,
-                read_status: false,
-                time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-                taskId: selectedTask.id
-             });
-          }
-        });
+        await notifyTaskStakeholders(
+          selectedTask,
+          `📎 ${currentUser.name} menambahkan dokumen/foto baru pada tugas "${selectedTask.title}"`,
+          'system'
+        );
 
         if (notifsToInsert.length > 0) {
            await supabase.from('notifications').insert(notifsToInsert);
@@ -572,29 +1007,60 @@ export default function TaskManagement() {
         setSelectedTask(updatedTask);
     }
 
-    const relevantUserIds = new Set([...getAssigneesArray(targetTask.assignedTo), targetTask.assignedBy]);
-    const notifsToInsert = [];
-    
-    relevantUserIds.forEach(targetUserId => {
-      if (targetUserId && String(targetUserId) !== String(currentUser.id)) {
-         notifsToInsert.push({
-            userId: targetUserId,
-            type: 'chat',
-            message: `Pesan dari ${currentUser.name}: "${commentObj.text.substring(0, 30)}..."`,
-            read_status: false,
-            time: commentObj.timestamp,
-            taskId: targetTaskId
-         });
-      }
-    });
+    const previewText = commentObj.text.length > 45 ? `${commentObj.text.substring(0, 45)}...` : commentObj.text;
 
     try {
-      if (notifsToInsert.length > 0) {
-         await supabase.from('notifications').insert(notifsToInsert);
-      }
       await supabase.from('initial_tasks').update({ comments: updatedCommentsArray }).eq('id', targetTaskId);
+      await notifyTaskStakeholders(
+        targetTask,
+        `💬 ${currentUser.name} di "${targetTask.title}": "${previewText}"`,
+        'chat'
+      );
     } catch (err) {
-      console.error("Koneksi error saat simpan chat", err);
+      console.error('Koneksi error saat simpan chat', err);
+    }
+  };
+
+  // Helper Inti: Simpan Pemetaan Atasan ke Supabase (hrd_settings) + Anti Duplikat & Cek RLS
+  const persistManagerSupervisorsToDB = async (dataToSave) => {
+    localStorage.setItem('syntegra_manager_supervisors', JSON.stringify(dataToSave));
+
+    const { data: existingRows, error: selectErr } = await supabase
+      .from('hrd_settings')
+      .select('id')
+      .eq('setting_type', 'MANAGER_SUPERVISORS')
+      .order('id', { ascending: false });
+
+    if (selectErr) throw selectErr;
+
+    if (existingRows && existingRows.length > 0) {
+      const latestId = existingRows[0].id;
+      const { data: updatedRows, error: updErr } = await supabase
+        .from('hrd_settings')
+        .update({ setting_data: dataToSave })
+        .eq('id', latestId)
+        .select();
+
+      if (updErr) throw updErr;
+      if (!updatedRows || updatedRows.length === 0) {
+        throw new Error('Perubahan tidak tersimpan ke tabel hrd_settings (periksa izin RLS Update di Supabase).');
+      }
+
+      // Bersihkan baris duplikat lama jika ada lebih dari 1 baris MANAGER_SUPERVISORS
+      if (existingRows.length > 1) {
+        const dupIds = existingRows.slice(1).map(r => r.id);
+        await supabase.from('hrd_settings').delete().in('id', dupIds);
+      }
+    } else {
+      const { data: insertedRows, error: insErr } = await supabase
+        .from('hrd_settings')
+        .insert([{ setting_type: 'MANAGER_SUPERVISORS', setting_data: dataToSave }])
+        .select();
+
+      if (insErr) throw insErr;
+      if (!insertedRows || insertedRows.length === 0) {
+        throw new Error('Data gagal ditambahkan ke tabel hrd_settings (periksa izin RLS Insert di Supabase).');
+      }
     }
   };
 
@@ -617,10 +1083,19 @@ export default function TaskManagement() {
       if (!error) {
         localStorage.setItem('syntegra_project_codes', configForm.projectCodes || '');
         localStorage.setItem('syntegra_task_codes', configForm.taskCodes || '');
-        setSysConfig(configForm); 
-        alert('Pengaturan sistem berhasil disimpan permanen!');
+        setSysConfig(configForm);
+
+        // Ikut simpan pemetaan atasan saat user menekan tombol biru "Simpan Pengaturan"
+        try {
+          await persistManagerSupervisorsToDB(managerSupervisors);
+        } catch (supErr) {
+          alert('Pengaturan umum tersimpan, namun pemetaan atasan gagal disimpan ke database: ' + supErr.message);
+          return;
+        }
+
+        alert('Pengaturan sistem & pemetaan atasan berhasil disimpan permanen!');
       } else {
-        alert('Gagal menyimpan pengaturan.');
+        alert('Gagal menyimpan pengaturan: ' + error.message);
       }
     } catch (error) {
       alert('Error gagal terhubung ke server saat menyimpan pengaturan.');
@@ -644,6 +1119,121 @@ export default function TaskManagement() {
     } catch (err) {
         alert("Error koneksi server database.");
     }
+  };
+
+  // Simpan Pemetaan Atasan Langsung (Tombol Hijau)
+  const handleSaveManagerSupervisors = async () => {
+    setIsSavingSupervisors(true);
+    try {
+      await persistManagerSupervisorsToDB(managerSupervisors);
+      alert('Pemetaan atasan langsung berhasil disimpan permanen!');
+    } catch (err) {
+      alert('Gagal menyimpan pemetaan atasan ke database: ' + err.message);
+    } finally {
+      setIsSavingSupervisors(false);
+    }
+  };
+
+  // Penentu Otomatis Tanda Tangan Atasan pada Laporan PDF (Manager, Staff per Divisi & Override per Orang)
+  const resolveTaskApprover = (task, picUser) => {
+    const picId = picUser?.id ? String(picUser.id) : null;
+    const picRole = String(picUser?.role || '').toLowerCase();
+    const picDivKey = picUser?.division ? `div__${picUser.division}` : '';
+
+    // 1. Jika pembuat/pelaksana adalah level Manager / Direksi / Admin
+    if (['manager', 'direksi', 'admin'].includes(picRole)) {
+      const configuredSupId = picId ? managerSupervisors[picId] : '';
+      if (configuredSupId && configuredSupId !== '__BLANK__') {
+        const supUser = users.find(u => String(u.id) === String(configuredSupId));
+        if (supUser && String(supUser.id) !== picId) {
+          return {
+            name: supUser.name,
+            label: supUser.position || (supUser.role === 'direksi' ? 'Direksi' : 'Atasan Langsung'),
+            isBlank: false
+          };
+        }
+      }
+      return {
+        name: '',
+        label: 'Atasan Langsung / Direksi',
+        isBlank: true
+      };
+    }
+
+    // 2. Jika pembuat/pelaksana adalah Staff:
+    // 2A. Cek pengaturan khusus untuk Staff ini terlebih dahulu
+    const personalSupId = picId ? managerSupervisors[picId] : '';
+    if (personalSupId === '__BLANK__') {
+      return { name: '', label: 'Atasan Langsung', isBlank: true };
+    }
+    if (personalSupId) {
+      const supUser = users.find(u => String(u.id) === String(personalSupId));
+      if (supUser && String(supUser.id) !== picId) {
+        return {
+          name: supUser.name,
+          label: supUser.position || (supUser.role === 'direksi' ? 'Direksi' : 'Atasan Langsung'),
+          isBlank: false
+        };
+      }
+    }
+
+    // 2B. Cek pengaturan Atasan Default per Divisi untuk Staff ini
+    const divSupId = picDivKey ? managerSupervisors[picDivKey] : '';
+    if (divSupId === '__BLANK__') {
+      return { name: '', label: 'Atasan Langsung', isBlank: true };
+    }
+    if (divSupId) {
+      const supUser = users.find(u => String(u.id) === String(divSupId));
+      if (supUser && String(supUser.id) !== picId) {
+        return {
+          name: supUser.name,
+          label: supUser.position || (supUser.role === 'direksi' ? 'Direksi' : 'Atasan Langsung'),
+          isBlank: false
+        };
+      }
+    }
+
+    // 2C. Fallback otomatis jika divisi & staff belum diatur di panel pemetaan
+    if (task.approved_by && String(task.approved_by) !== picId) {
+      const approver = users.find(u => String(u.id) === String(task.approved_by));
+      if (approver) {
+        return {
+          name: approver.name,
+          label: approver.position || 'Pemberi Tugas / Atasan',
+          isBlank: false
+        };
+      }
+    }
+
+    if (task.assignedBy && String(task.assignedBy) !== picId) {
+      const assigner = users.find(u => String(u.id) === String(task.assignedBy));
+      if (assigner) {
+        return {
+          name: assigner.name,
+          label: assigner.position || 'Pemberi Tugas / Atasan',
+          isBlank: false
+        };
+      }
+    }
+
+    if (picUser?.division) {
+      const divManager =
+        users.find(u => !u.isResign && u.role === 'manager' && u.division === picUser.division && String(u.id) !== picId) ||
+        users.find(u => !u.isResign && u.role === 'manager' && getDepartment(u.division) === getDepartment(picUser.division) && String(u.id) !== picId);
+      if (divManager) {
+        return {
+          name: divManager.name,
+          label: divManager.position || 'Manager Divisi',
+          isBlank: false
+        };
+      }
+    }
+
+    return {
+      name: '',
+      label: 'Pemberi Tugas / Atasan',
+      isBlank: true
+    };
   };
 
   const handleStatusUpdate = async (taskId, newStatus) => {
@@ -691,16 +1281,16 @@ export default function TaskManagement() {
           setSelectedTask({ ...selectedTask, ...updatePayload });
         }
 
-        if (String(task.assignedBy) !== String(currentUser.id)) {
-           await supabase.from('notifications').insert([{
-              userId: task.assignedBy,
-              type: 'system',
-              message: `📝 ${currentUser.name} mengubah status tugas "${task.title}" menjadi ${newStatus.toUpperCase()}`,
-              read_status: false,
-              time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-              taskId: taskId
-           }]);
-        }
+        // Notifikasi Update Status (#4) & Waiting Approval (#5)
+        const adminIds = statusToSave === 'waiting-approval'
+          ? users.filter(u => !u.isResign && u.role === 'admin').map(u => u.id)
+          : [];
+        const statusMsg =
+          statusToSave === 'waiting-approval'
+            ? `⏳ ${currentUser.name} mengajukan penyelesaian tugas "${task.title}" (Menunggu Approval)`
+            : `📝 ${currentUser.name} mengubah status tugas "${task.title}" menjadi ${statusToSave.toUpperCase()}`;
+
+        await notifyTaskStakeholders(task, statusMsg, 'system', adminIds);
       } else {
         alert("Gagal mengupdate database.");
       }
@@ -781,16 +1371,27 @@ export default function TaskManagement() {
       const { error } = await supabase.from('initial_tasks').update(updatePayload).eq('id', taskId);
       
       if (!error) {
-        // NOTIFIKASI DRAG & DROP
-        if (String(task.assignedBy) !== String(currentUser.id)) {
-           await supabase.from('notifications').insert([{
-              userId: task.assignedBy,
-              type: 'system',
-              message: `📝 ${currentUser.name} memindahkan tugas "${task.title}" menjadi ${finalStatus.toUpperCase()}`,
-              read_status: false,
-              time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-              taskId: taskId
-           }]);
+        // NOTIFIKASI DRAG & DROP (Status, Waiting Approval, dan/atau Pindah Tanggal)
+        const isStatusChanged = task.status !== finalStatus;
+        const isDateChanged = newDueDate !== task.dueDate;
+        const adminIds = finalStatus === 'waiting-approval'
+          ? users.filter(u => !u.isResign && u.role === 'admin').map(u => u.id)
+          : [];
+
+        if (isStatusChanged) {
+          const statusMsg =
+            finalStatus === 'waiting-approval'
+              ? `⏳ ${currentUser.name} memindahkan "${task.title}" ke Selesai (Menunggu Approval)`
+              : `📝 ${currentUser.name} memindahkan status "${task.title}" menjadi ${finalStatus.toUpperCase()}`;
+          await notifyTaskStakeholders(task, statusMsg, 'system', adminIds);
+        }
+
+        if (isDateChanged) {
+          await notifyTaskStakeholders(
+            task,
+            `📅 ${currentUser.name} memindahkan jadwal tugas "${task.title}" ke tanggal ${formatDateTime(newDueDate)}`,
+            'system'
+          );
         }
       } else {
         loadTasksFromDB(); // Rollback jika error
@@ -889,21 +1490,14 @@ export default function TaskManagement() {
         }
 
         const task = tasks.find(t => t.id === taskId);
-        const assignees = getAssigneesArray(task.assignedTo);
-        
-        const notifsToInsert = assignees
-           .filter(id => String(id) !== String(currentUser.id))
-           .map(id => ({
-              userId: id,
-              type: 'system',
-              message: isApproved ? `✅ Tugas "${task.title}" telah di-approve!` : `❌ Tugas "${task.title}" ditolak dan butuh direvisi.`,
-              read_status: false,
-              time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-              taskId: taskId
-           }));
-
-        if (notifsToInsert.length > 0) {
-           await supabase.from('notifications').insert(notifsToInsert);
+        if (task) {
+          await notifyTaskStakeholders(
+            task,
+            isApproved
+              ? `✅ ${currentUser.name} menyetujui (Approve) penyelesaian tugas "${task.title}"!`
+              : `❌ ${currentUser.name} menolak tugas "${task.title}" — butuh direvisi.`,
+            'system'
+          );
         }
       } else {
         alert("Gagal memproses: " + error.message);
@@ -917,9 +1511,21 @@ export default function TaskManagement() {
     if (currentUser.role !== 'admin' && !currentUser.tm_delete_tasks) return alert("Akses ditolak. Anda tidak memiliki hak untuk menghapus tugas.");
     if (!window.confirm(`PERINGATAN: Yakin ingin menghapus tugas "${taskTitle}"?`)) return;
 
+    const taskBeforeDelete = tasks.find(t => String(t.id) === String(taskId));
+
     try {
       const { error } = await supabase.from('initial_tasks').delete().eq('id', taskId);
       if (!error) {
+        if (taskBeforeDelete) {
+          // taskId diset null agar saat diklik tidak mencari tugas yang sudah terhapus
+          await notifyTaskStakeholders(
+            taskBeforeDelete,
+            `🗑️ ${currentUser.name} menghapus tugas "${taskTitle}"`,
+            'system',
+            [],
+            null
+          );
+        }
         alert("Tugas berhasil dihapus permanen!");
         setTasks(prevTasks => prevTasks.filter(t => t.id !== taskId));
         if (selectedTask && selectedTask.id === taskId) handleCloseTaskDetail();
@@ -948,68 +1554,107 @@ export default function TaskManagement() {
   };
   
   const fetchNotifications = async () => {
-    if (!currentUser) return;
+    if (!currentUser?.id) return;
     try {
       const { data, error } = await supabase
         .from('notifications')
         .select('*')
-        .eq('userId', currentUser.id)
-        .order('id', { ascending: false });
-        
-      if (data) setNotifications(data.map(n => ({...n, read: false})));
+        .eq('userId', Number(currentUser.id))
+        .order('id', { ascending: false })
+        .limit(60);
+
+      if (error) {
+        console.error('[TaskManagement] Gagal menarik notifikasi:', error.message);
+        return;
+      }
+      setNotifications(data || []);
     } catch (error) {
-      console.error("Gagal menarik notifikasi:", error);
+      console.error('Gagal menarik notifikasi:', error);
     }
   };
 
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser?.id) return;
 
     loadTasksFromDB();
     fetchNotifications();
+    checkTaskDeadlineAndOverdue(currentUser.id, true).then((inserted) => {
+      if (inserted) fetchNotifications();
+    });
 
     const notifChannel = supabase
-        .channel('realtime-notifs')
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
-           fetchNotifications();
+      .channel(`tm-realtime-notifs-${currentUser.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
+        if (String(payload.new.userId) === String(currentUser.id)) {
+          fetchNotifications();
 
-           if (String(payload.new.userId) === String(currentUser.id)) {
-              const notifSound = new Audio('/Notif_suara.mp3');
-              notifSound.play().catch(e => console.log("Suara standby"));
+          const notifSound = new Audio('/Notif_suara.mp3');
+          notifSound.play().catch(() => {});
 
-              if ("Notification" in window && Notification.permission === "granted") {
-                 const notifTitle = payload.new.type === 'chat' ? "Pesan Baru" : "Tugas Baru";
-                 new Notification(notifTitle, {
-                    body: payload.new.message,
-                    icon: '/Logo_apps.png', 
-                    badge: '/Logo_apps.png',
-                    vibrate: [200, 100, 200] 
-                 });
-              }
-           }
-        })
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications' }, () => fetchNotifications())
-        .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'notifications' }, () => fetchNotifications())
-        .subscribe();
+          if ('Notification' in window && Notification.permission === 'granted') {
+            const titleMap = {
+              mail: 'Pesan Internal Baru',
+              chat: 'Chat Tugas Baru',
+              task: 'Tugas Baru Masuk',
+              deadline: 'Pengingat Deadline / Overdue',
+              applicant: 'Pelamar Baru Masuk',
+              hrd: 'Info HRD / Rekrutmen',
+              payslip: 'Slip Gaji Tersedia',
+              finance: 'Info Finance / Approval',
+              system: 'Update Aktivitas Tugas',
+            };
+            new Notification(titleMap[payload.new.type] || 'Notifikasi Sistem', {
+              body: payload.new.message,
+              icon: '/Logo_apps.png',
+              badge: '/Logo_apps.png',
+              vibrate: [200, 100, 200],
+            });
+          }
+        }
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications' }, (payload) => {
+        if (!payload.new?.userId || String(payload.new.userId) === String(currentUser.id)) {
+          fetchNotifications();
+        }
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'notifications' }, () => {
+        fetchNotifications();
+      })
+      .subscribe();
+
+    // Sinkronisasi instan antar halaman/tab (Mirror dengan PortalHome)
+    let syncChannel = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      syncChannel = new BroadcastChannel('syntegra_notif_sync');
+      syncChannel.onmessage = () => fetchNotifications();
+    }
 
     const taskChannel = supabase
       .channel('realtime-tasks')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'initial_tasks' }, () => {
-         loadTasksFromDB();
+        loadTasksFromDB();
       })
       .subscribe();
 
     const fallbackInterval = setInterval(() => {
       loadTasksFromDB();
       fetchNotifications();
-    }, 5000);
+    }, 10000);
+
+    const deadlineInterval = setInterval(() => {
+      checkTaskDeadlineAndOverdue(currentUser.id, true).then((inserted) => {
+        if (inserted) fetchNotifications();
+      });
+    }, 60000);
 
     return () => {
       supabase.removeChannel(notifChannel);
       supabase.removeChannel(taskChannel);
+      if (syncChannel) syncChannel.close();
       clearInterval(fallbackInterval);
+      clearInterval(deadlineInterval);
     };
-  }, [currentUser]);
+  }, [currentUser?.id]);
   
   const [selectedTask, setSelectedTask] = useState(null);
   const [newComment, setNewComment] = useState(''); 
@@ -1026,12 +1671,335 @@ export default function TaskManagement() {
 
   // Reset state saat modal dibuka/tutup
   useEffect(() => {
-    setIsChatOpen(false);
+    if (pendingOpenChatRef.current) {
+      setIsChatOpen(true);
+      pendingOpenChatRef.current = false;
+    } else {
+      setIsChatOpen(false);
+    }
     setIsEditingDesc(false);
     setEditingMsgId(null);
     setIsExtending(false);
     setExtendForm({ date: '', reason: '' });
   }, [selectedTask?.id]);
+
+  // --- FITUR SMART AUTO-NUMBERING, BULLET & FORMAT TEKS KETERANGAN TUGAS ---
+  const handleSmartDescKeyDown = (e, currentValue, setValue) => {
+    const el = e.target;
+    const value = String(currentValue || '');
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+
+    const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+    const nextNewline = value.indexOf('\n', end);
+    const lineEnd = nextNewline === -1 ? value.length : nextNewline;
+    const lineBeforeCursor = value.slice(lineStart, start);
+    const fullCurrentLine = value.slice(lineStart, lineEnd);
+
+    // 1. Ketik "-" atau "*" di awal baris lalu Spasi -> otomatis jadi bullet "• "
+    if (e.key === ' ' && start === end) {
+      const bulletTrigger = lineBeforeCursor.match(/^(\s*)[-*]$/);
+      if (bulletTrigger) {
+        e.preventDefault();
+        const indent = bulletTrigger[1];
+        const nextVal = value.slice(0, lineStart) + `${indent}• ` + value.slice(end);
+        const nextCursor = lineStart + indent.length + 2;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+    }
+
+    // 2. Tombol Tab / Shift+Tab untuk indentasi sub-poin tanpa pindah fokus
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const matchSpaces = fullCurrentLine.match(/^ {1,3}/);
+        if (matchSpaces) {
+          const removeLen = matchSpaces[0].length;
+          const nextVal = value.slice(0, lineStart) + fullCurrentLine.slice(removeLen) + value.slice(lineEnd);
+          const nextCursor = Math.max(lineStart, start - removeLen);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+          });
+        }
+      } else {
+        const nextVal = value.slice(0, lineStart) + '   ' + value.slice(lineStart);
+        const nextCursor = start + 3;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+      }
+      return;
+    }
+
+    // 3. Tombol Enter: Auto-lanjutkan Numbering (1. -> 2.), Huruf (a. -> b.), atau Bullet (• -> •)
+    if (e.key === 'Enter' && !e.shiftKey) {
+      // A. Cek format angka: "1. "
+      const numMatch = lineBeforeCursor.match(/^(\s*)(\d+)\.\s(.*)$/);
+      if (numMatch) {
+        e.preventDefault();
+        const indent = numMatch[1];
+        const num = Number(numMatch[2]);
+        const isEmptyItem = fullCurrentLine.trim() === `${num}.`;
+
+        if (isEmptyItem) {
+          // Kosongkan baris list jika user menekan Enter tanpa isi teks
+          const nextVal = value.slice(0, lineStart) + value.slice(lineEnd);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = lineStart; el.selectionEnd = lineStart; }
+          });
+          return;
+        }
+
+        const before = value.slice(0, start);
+        const after = value.slice(end);
+        const firstNl = after.indexOf('\n');
+        const restOfLine = firstNl === -1 ? after : after.slice(0, firstNl);
+        let belowText = firstNl === -1 ? '' : after.slice(firstNl + 1);
+
+        // Auto-renumber nomor urut di bawahnya jika menyisipkan di tengah list
+        if (belowText) {
+          const belowLines = belowText.split('\n');
+          let expected = num + 1;
+          for (let i = 0; i < belowLines.length; i++) {
+            const m = belowLines[i].match(/^(\s*)(\d+)\.(\s.*)$/);
+            if (m && m[1] === indent && Number(m[2]) === expected) {
+              belowLines[i] = `${m[1]}${expected + 1}.${m[3]}`;
+              expected++;
+            } else {
+              break;
+            }
+          }
+          belowText = '\n' + belowLines.join('\n');
+        }
+
+        const insertion = `\n${indent}${num + 1}. `;
+        const nextVal = before + insertion + restOfLine.replace(/^\s+/, '') + belowText;
+        const nextCursor = before.length + insertion.length;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+
+      // B. Cek format huruf: "a. " atau "A. "
+      const letterMatch = lineBeforeCursor.match(/^(\s*)([a-yA-Y])\.\s(.*)$/);
+      if (letterMatch) {
+        e.preventDefault();
+        const indent = letterMatch[1];
+        const letter = letterMatch[2];
+        const isEmptyItem = fullCurrentLine.trim() === `${letter}.`;
+
+        if (isEmptyItem) {
+          const nextVal = value.slice(0, lineStart) + value.slice(lineEnd);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = lineStart; el.selectionEnd = lineStart; }
+          });
+          return;
+        }
+
+        const nextChar = String.fromCharCode(letter.charCodeAt(0) + 1);
+        const insertion = `\n${indent}${nextChar}. `;
+        const nextVal = value.slice(0, start) + insertion + value.slice(end).replace(/^ +/, '');
+        const nextCursor = start + insertion.length;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+
+      // C. Cek format bullet: "• ", "- ", atau "* "
+      const bulletMatch = lineBeforeCursor.match(/^(\s*)(•|-|\*)\s(.*)$/);
+      if (bulletMatch) {
+        e.preventDefault();
+        const indent = bulletMatch[1];
+        const sym = bulletMatch[2];
+        const isEmptyItem = fullCurrentLine.trim() === sym;
+
+        if (isEmptyItem) {
+          const nextVal = value.slice(0, lineStart) + value.slice(lineEnd);
+          setValue(nextVal);
+          requestAnimationFrame(() => {
+            if (el) { el.selectionStart = lineStart; el.selectionEnd = lineStart; }
+          });
+          return;
+        }
+
+        const insertion = `\n${indent}• `;
+        const nextVal = value.slice(0, start) + insertion + value.slice(end).replace(/^ +/, '');
+        const nextCursor = start + insertion.length;
+        setValue(nextVal);
+        requestAnimationFrame(() => {
+          if (el) { el.selectionStart = nextCursor; el.selectionEnd = nextCursor; }
+        });
+        return;
+      }
+    }
+  };
+
+  // Helper Tombol Cepat Mini Toolbar (Numbering, Bullet, Tebal)
+  const applyDescFormatTool = (toolType, currentValue, setValue, textareaId) => {
+    const el = document.getElementById(textareaId);
+    const value = String(currentValue || '');
+    const start = el ? el.selectionStart : value.length;
+    const end = el ? el.selectionEnd : value.length;
+
+    let nextVal = value;
+    let nextCursor = end;
+
+    if (toolType === 'bold') {
+      const selected = value.slice(start, end) || 'teks tebal';
+      nextVal = value.slice(0, start) + `**${selected}**` + value.slice(end);
+      nextCursor = start + selected.length + 4;
+    } else {
+      const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+      const nextNl = value.indexOf('\n', end);
+      const lineEnd = nextNl === -1 ? value.length : nextNl;
+      const selectedBlock = value.slice(lineStart, lineEnd);
+      const lines = selectedBlock.split('\n');
+
+      // Cek apakah baris sebelumnya sudah bernomor agar melanjutkan angka berikutnya
+      let startNum = 1;
+      if (toolType === 'number' && lineStart > 0) {
+        const prevLineEnd = lineStart - 1;
+        const prevLineStart = value.lastIndexOf('\n', prevLineEnd - 1) + 1;
+        const prevLine = value.slice(prevLineStart, prevLineEnd);
+        const prevMatch = prevLine.match(/^\s*(\d+)\.\s/);
+        if (prevMatch) startNum = Number(prevMatch[1]) + 1;
+      }
+
+      const formattedLines = lines.map((line, idx) => {
+        const cleaned = line.replace(/^\s*(?:\d+\.|[a-zA-Z]\.|•|-|\*)\s+/, '');
+        return toolType === 'number' ? `${startNum + idx}. ${cleaned}` : `• ${cleaned}`;
+      });
+
+      const replacement = formattedLines.join('\n');
+      nextVal = value.slice(0, lineStart) + replacement + value.slice(lineEnd);
+      nextCursor = lineStart + replacement.length;
+    }
+
+    setValue(nextVal);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(textareaId);
+      if (target) {
+        target.focus();
+        target.selectionStart = nextCursor;
+        target.selectionEnd = nextCursor;
+      }
+    });
+  };
+
+  // Komponen Mini Toolbar di Atas Textarea
+  const renderDescToolbar = (currentValue, setValue, textareaId) => (
+    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 px-2 py-1.5 bg-slate-100 border border-slate-200 rounded-xl">
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => applyDescFormatTool('number', currentValue, setValue, textareaId)}
+          className="px-2 py-1 bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 rounded-lg text-[10px] font-black transition-colors"
+          title="Format Numbering Otomatis (atau ketik 1. lalu Spasi)"
+        >
+          1. Numbering
+        </button>
+        <button
+          type="button"
+          onClick={() => applyDescFormatTool('bullet', currentValue, setValue, textareaId)}
+          className="px-2 py-1 bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 rounded-lg text-[10px] font-black transition-colors"
+          title="Format Bullet (atau ketik - lalu Spasi)"
+        >
+          • Bullet
+        </button>
+        <button
+          type="button"
+          onClick={() => applyDescFormatTool('bold', currentValue, setValue, textareaId)}
+          className="px-2 py-1 bg-white hover:bg-blue-50 text-slate-800 hover:text-blue-700 border border-slate-200 rounded-lg text-[10px] font-black transition-colors"
+          title="Tebalkan Teks (**teks**)"
+        >
+          B
+        </button>
+      </div>
+    </div>
+  );
+
+  // Renderer Tampilan Keterangan Tugas & PDF (Rapi dengan Hanging Indent + Support Bold)
+  const renderFormattedDescription = (rawText, emptyFallback = 'Tidak ada deskripsi tambahan.', isPdf = false) => {
+    if (!rawText || !String(rawText).trim()) {
+      return <span className="text-slate-400 italic">{emptyFallback}</span>;
+    }
+
+    const renderInlineBold = (str) => {
+      const parts = String(str).split(/(\*\*[^*]+\*\*)/g);
+      return parts.map((part, i) =>
+        part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+          <strong key={i} className="font-black text-slate-900">{part.slice(2, -2)}</strong>
+        ) : (
+          <React.Fragment key={i}>{part}</React.Fragment>
+        )
+      );
+    };
+
+    const lines = String(rawText).split('\n');
+    return (
+      <div className={isPdf ? 'space-y-0.5 leading-relaxed' : 'space-y-1 leading-relaxed'}>
+        {lines.map((line, idx) => {
+          if (!line.trim()) {
+            return <div key={idx} className={isPdf ? 'h-1.5' : 'h-2'} />;
+          }
+
+          // Numbered list: 1. ...
+          const numMatch = line.match(/^(\s*)(\d+\.)\s+(.*)$/);
+          if (numMatch) {
+            const indentPx = Math.min(Math.floor(numMatch[1].length / 2), 4) * 14;
+            return (
+              <div key={idx} className="flex items-start gap-1.5" style={{ paddingLeft: `${indentPx}px` }}>
+                <span className="font-black text-slate-900 shrink-0 min-w-[18px]">{numMatch[2]}</span>
+                <span className="flex-1 break-words">{renderInlineBold(numMatch[3])}</span>
+              </div>
+            );
+          }
+
+          // Lettered list: a. ...
+          const letterMatch = line.match(/^(\s*)([a-zA-Z]\.)\s+(.*)$/);
+          if (letterMatch) {
+            const indentPx = Math.min(Math.floor(letterMatch[1].length / 2), 4) * 14;
+            return (
+              <div key={idx} className="flex items-start gap-1.5" style={{ paddingLeft: `${indentPx}px` }}>
+                <span className="font-bold text-slate-800 shrink-0 min-w-[16px]">{letterMatch[2]}</span>
+                <span className="flex-1 break-words">{renderInlineBold(letterMatch[3])}</span>
+              </div>
+            );
+          }
+
+          // Bulleted list: • / - / *
+          const bulletMatch = line.match(/^(\s*)(?:•|-|\*)\s+(.*)$/);
+          if (bulletMatch) {
+            const indentPx = Math.min(Math.floor(bulletMatch[1].length / 2), 4) * 14;
+            return (
+              <div key={idx} className="flex items-start gap-1.5" style={{ paddingLeft: `${indentPx}px` }}>
+                <span className="font-black text-slate-800 shrink-0 min-w-[12px]">•</span>
+                <span className="flex-1 break-words">{renderInlineBold(bulletMatch[2])}</span>
+              </div>
+            );
+          }
+
+          return (
+            <p key={idx} className="break-words">
+              {renderInlineBold(line)}
+            </p>
+          );
+        })}
+      </div>
+    );
+  };
 
   // FUNGSI UPDATE KETERANGAN TUGAS
   const handleSaveDescription = async () => {
@@ -1043,6 +2011,12 @@ export default function TaskManagement() {
         setSelectedTask(updatedTask);
         setTasks(tasks.map(t => t.id === selectedTask.id ? updatedTask : t));
         setIsEditingDesc(false);
+
+        await notifyTaskStakeholders(
+          selectedTask,
+          `✏️ ${currentUser.name} memperbarui detail/instruksi pada tugas "${selectedTask.title}"`,
+          'system'
+        );
       }
     } catch (err) { alert("Gagal update keterangan."); }
   };
@@ -1081,17 +2055,12 @@ export default function TaskManagement() {
           setExtendForm({ date: '', reason: '' });
           alert('Berhasil! Tenggat waktu telah diperpanjang dan riwayatnya telah dicatat di kolom Chat.');
 
-          // Broadcast Notif ke pembuat tugas (jika yang mengubah bukan yang buat)
-          if (String(selectedTask.assignedBy) !== String(currentUser.id)) {
-             await supabase.from('notifications').insert([{
-                userId: selectedTask.assignedBy,
-                type: 'system',
-                message: `🕒 ${currentUser.name} memperpanjang deadline tugas "${selectedTask.title}".`,
-                read_status: false,
-                time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-                taskId: selectedTask.id
-             }]);
-          }
+          // Broadcast Notif ke semua pihak terkait (PIC & Pemberi Tugas)
+          await notifyTaskStakeholders(
+            selectedTask,
+            `🕒 ${currentUser.name} memperpanjang deadline tugas "${selectedTask.title}" menjadi ${formatDateTime(newDueDate)} (Alasan: ${reasonText})`,
+            'deadline'
+          );
        } else {
          alert("Gagal memperpanjang deadline: " + error.message);
        }
@@ -1146,9 +2115,28 @@ export default function TaskManagement() {
     }
   }, [navigate]);
 
+  // Jika tugas dibuka, otomatis tandai notifikasi terkait tugas tersebut sebagai sudah dibaca (sinkron ke DB & PortalHome)
   useEffect(() => {
-    if (selectedTask) setNotifications(prev => prev.filter(n => n.taskId !== selectedTask.id));
-  }, [selectedTask]);
+    if (!selectedTask?.id || !currentUser?.id) return;
+    const unreadForThisTask = notifications.filter(
+      (n) => !n.read_status && String(n.taskId) === String(selectedTask.id)
+    );
+    if (unreadForThisTask.length === 0) return;
+
+    const idsToMark = unreadForThisTask.map((n) => n.id);
+    supabase
+      .from('notifications')
+      .update({ read_status: true })
+      .in('id', idsToMark)
+      .then(({ error }) => {
+        if (!error) {
+          setNotifications((prev) =>
+            prev.map((n) => (idsToMark.includes(n.id) ? { ...n, read_status: true } : n))
+          );
+          broadcastNotifSync();
+        }
+      });
+  }, [selectedTask?.id]);
 
   const [isMobile, setIsMobile] = useState(false);
 
@@ -1176,6 +2164,23 @@ export default function TaskManagement() {
           };
           setSysConfig(mappedSettings);
           setConfigForm(mappedSettings); 
+        }
+        const { data: supRows, error: supErr } = await supabase
+          .from('hrd_settings')
+          .select('id, setting_data')
+          .eq('setting_type', 'MANAGER_SUPERVISORS')
+          .order('id', { ascending: false })
+          .limit(1);
+
+        if (!supErr && supRows && supRows.length > 0 && supRows[0].setting_data != null) {
+          let parsedSup = supRows[0].setting_data;
+          if (typeof parsedSup === 'string') {
+            try { parsedSup = JSON.parse(parsedSup); } catch { parsedSup = null; }
+          }
+          if (parsedSup && typeof parsedSup === 'object') {
+            setManagerSupervisors(parsedSup);
+            localStorage.setItem('syntegra_manager_supervisors', JSON.stringify(parsedSup));
+          }
         }
       } catch (error) {
         console.error("Gagal menarik pengaturan sistem", error);
@@ -1289,6 +2294,18 @@ export default function TaskManagement() {
            await supabase.from('candidates').update({ bidang_jasa: defaultDiv }).in('nik_karyawan', userNiks);
         }
         
+        // #15: Notifikasi Mutasi Departemen/Divisi ke karyawan terkait
+        await sendNotifications(
+          usersToMove
+            .filter(u => String(u.id) !== String(currentUser.id))
+            .map(u => ({
+              userId: u.id,
+              type: 'system',
+              message: `🔄 Akun Anda dimutasi ke Departemen ${targetDept} (Divisi: ${defaultDiv}) oleh ${currentUser.name}.`,
+              taskId: null,
+            }))
+        );
+
         setSelectedUsers([]); // Bersihkan centang setelah berhasil
 
         if (isBulkMode) {
@@ -1352,41 +2369,67 @@ export default function TaskManagement() {
   };
 
   const handleReadNotification = async (notif) => {
-    setNotifications(prev => prev.filter(n => n.id !== notif.id));
-    try { 
-      await supabase
+    setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, read_status: true } : n));
+    setIsNotifOpen(false);
+
+    try {
+      const { error } = await supabase
         .from('notifications')
-        .delete()
-        .eq('id', notif.id); 
+        .update({ read_status: true })
+        .eq('id', notif.id);
+
+      if (error) console.error('[TaskManagement] Gagal update read_status:', error.message);
+      broadcastNotifSync();
     } catch (err) {
-      console.error("Gagal menghapus notifikasi:", err);
+      console.error('Gagal update notifikasi:', err);
     }
+
+    // Routing mirror penuh (jika klik notif dari modul lain saat berada di Task Management)
+    if (notif.type === 'mail') {
+      navigate('/communication');
+      return;
+    }
+    if (notif.type === 'applicant' || notif.type === 'hrd') {
+      navigate('/recruitment-admin');
+      return;
+    }
+    if (notif.type === 'finance') {
+      navigate('/finance');
+      return;
+    }
+    if (notif.type === 'payslip') {
+      navigate('/');
+      return;
+    }
+
     if (notif.taskId) {
-      const task = tasks.find(t => t.id === notif.taskId);
+      const task = tasks.find(t => String(t.id) === String(notif.taskId));
       if (task) {
-        setSelectedTask(task);
-        setIsNotifOpen(false); 
         if (notif.type === 'chat') {
-          navigateTo('chat');       
-          setShowMobileChat(true);  
-        } else {
-          navigateTo('tasks');      
+          pendingOpenChatRef.current = true;
         }
+        setActiveTab('tasks');
+        setSelectedTask(task);
+      } else {
+        setActiveTab('tasks');
       }
     }
   };
 
   const handleReadAllNotifs = async () => {
-    setNotifications([]);
-    try { 
-      await supabase
+    setNotifications(prev => prev.map(n => ({ ...n, read_status: true })));
+    try {
+      const { error } = await supabase
         .from('notifications')
-        .delete()
-        .eq('userId', currentUser.id); 
+        .update({ read_status: true })
+        .eq('userId', Number(currentUser.id))
+        .eq('read_status', false);
+
+      if (error) console.error('[TaskManagement] Gagal menandai semua dibaca:', error.message);
+      broadcastNotifSync();
     } catch (err) {
-      console.error("Gagal membersihkan semua notifikasi:", err);
+      console.error('Gagal menandai semua notifikasi dibaca:', err);
     }
-    setIsNotifOpen(false);
   };
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1469,19 +2512,53 @@ export default function TaskManagement() {
         setTaskFormType('regular'); 
         loadTasksFromDB();
 
-        if (taskFormType !== 'cleaning') {
-          const insertedTask = newTasks[0];
-          const notifsToInsert = assignedUserIds.filter(id => String(id) !== String(currentUser.id)).map(id => ({
-            userId: id, type: 'task', message: taskFormType === 'ticketing' ? `🚨 Tiket IT Baru: "${insertedTask.title}"` : `Tugas Baru: "${insertedTask.title}"`, read_status: false,
-            time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), taskId: insertedTask.id
-          }));
-          if (notifsToInsert.length > 0) {
-             await supabase.from('notifications').insert(notifsToInsert);
+        const insertedTask = newTasks[0];
+
+        if (taskFormType === 'cleaning') {
+          // #3: Notifikasi Laporan OB / Cleaning ke Atasan Langsung / Manager Divisi & Admin
+          const supId = managerSupervisors[String(currentUser.id)] || managerSupervisors[`div__${currentUser.division}`];
+          const cleaningReviewers = users
+            .filter(u =>
+              !u.isResign &&
+              String(u.id) !== String(currentUser.id) &&
+              (
+                u.role === 'admin' ||
+                (supId && supId !== '__BLANK__' && String(u.id) === String(supId)) ||
+                (u.role === 'manager' && u.division === currentUser.division)
+              )
+            )
+            .map(u => ({
+              userId: u.id,
+              type: 'task',
+              message: `🧹 Laporan OB/Cleaning dari ${currentUser.name}: "${insertedTask.title}"`,
+              taskId: insertedTask.id,
+            }));
+
+          if (cleaningReviewers.length > 0) {
+            await sendNotifications(cleaningReviewers);
           }
-          
-          if (taskFormType === 'ticketing') alert("Tiket IT berhasil dikirim. Tim akan segera mengecek!");
-        } else {
           alert("Laporan Cleaning berhasil dikirim!");
+        } else {
+          // #1 Delegasi Tugas Baru & #2 Request Tiket IT
+          const priorityTag = String(insertedTask.priority || 'medium').toUpperCase();
+          const deadlineInfo = insertedTask.dueDate ? ` (Deadline: ${formatDateTime(insertedTask.dueDate)})` : '';
+          const notifsToInsert = assignedUserIds
+            .filter(id => String(id) !== String(currentUser.id))
+            .map(id => ({
+              userId: id,
+              type: 'task',
+              message:
+                taskFormType === 'ticketing'
+                  ? `🚨 Tiket IT [${priorityTag}] dari ${currentUser.name}: "${insertedTask.title}"`
+                  : `📋 Tugas Baru [${priorityTag}] dari ${currentUser.name}: "${insertedTask.title}"${deadlineInfo}`,
+              taskId: insertedTask.id,
+            }));
+
+          if (notifsToInsert.length > 0) {
+            await sendNotifications(notifsToInsert);
+          }
+
+          if (taskFormType === 'ticketing') alert("Tiket IT berhasil dikirim. Tim akan segera mengecek!");
         }
       } else {
         alert("Gagal menyimpan: " + error?.message);
@@ -1633,6 +2710,15 @@ export default function TaskManagement() {
 
         setUsers(users.map(u => u.id === editingUser.id ? { ...editingUser, avatar: initials } : u));
         setIsEditUserModalOpen(false);
+        // #15: Notifikasi jika role/divisi/jabatan karyawan diubah oleh Admin
+        if (String(editingUser.id) !== String(currentUser.id)) {
+          await sendNotifications([{
+            userId: editingUser.id,
+            type: 'system',
+            message: `⚙️ Profil/Akses Task Management Anda diperbarui oleh ${currentUser.name} (Role: ${editingUser.role}, Divisi: ${editingUser.division || '-'}).`,
+            taskId: null,
+          }]);
+        }
         alert('Perubahan data berhasil disimpan dan otomatis disinkronkan ke HRIS!');
       } else {
         alert('Gagal mengupdate: ' + error.message);
@@ -1709,6 +2795,18 @@ export default function TaskManagement() {
   };
 
   const [isGeneratingSinglePDF, setIsGeneratingSinglePDF] = useState(false);
+  // Pemetaan Atasan Langsung untuk setiap Manager { [managerId]: superiorUserId }
+  const [managerSupervisors, setManagerSupervisors] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('syntegra_manager_supervisors') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [isSavingSupervisors, setIsSavingSupervisors] = useState(false);
+  const [supervisorViewTab, setSupervisorViewTab] = useState('staff'); // 'staff' | 'manager'
+  const [supervisorSearch, setSupervisorSearch] = useState('');
+  const [expandedSupDivs, setExpandedSupDivs] = useState({});
   const [pdfTaskImages, setPdfTaskImages] = useState({});
 
   const isImageFile = (file) => {
@@ -1760,7 +2858,7 @@ export default function TaskManagement() {
     }
     setPdfTaskImages(loadedImages);
 
-    // 2. Scroll ke atas & cetak dokumen A4
+    // 2. Scroll ke atas, cek batas halaman A4 agar foto & tanda tangan tidak terpotong, lalu cetak PDF
     window.scrollTo(0, 0);
     setTimeout(async () => {
       try {
@@ -1771,13 +2869,32 @@ export default function TaskManagement() {
           setIsGeneratingPDF(false);
           return;
         }
+
+        const pageHeightPx = 1020;
+        let extraOffset = 0;
+        const smartBlocks = element.querySelectorAll('.pdf-smart-block');
+
+        smartBlocks.forEach((block) => {
+          block.classList.remove('pdf-force-break');
+          block.style.paddingTop = '';
+          const topPos = block.offsetTop + extraOffset;
+          const blockHeight = block.offsetHeight;
+          const posInPage = topPos % pageHeightPx;
+
+          if (posInPage > 0 && posInPage + blockHeight > pageHeightPx) {
+            block.classList.add('pdf-force-break');
+            block.style.paddingTop = '16px';
+            extraOffset += (pageHeightPx - posInPage);
+          }
+        });
+
         const opt = {
-          margin:       [8, 10, 10, 10],
+          margin:       [8, 10, 8, 10],
           filename:     `Laporan_Pekerjaan.pdf`,
           image:        { type: 'jpeg', quality: 0.98 },
           html2canvas:  { scale: 2, useCORS: true, allowTaint: true, logging: false, letterRendering: true, windowWidth: 794, scrollX: 0, scrollY: 0 },
           jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' },
-          pagebreak:    { mode: ['css', 'legacy'], avoid: ['.pdf-no-break'] }
+          pagebreak:    { mode: ['css', 'legacy'], before: '.pdf-force-break', avoid: ['.pdf-no-break'] }
         };
         await html2pdf().set(opt).from(element).save();
       } catch (error) {
@@ -1979,7 +3096,7 @@ export default function TaskManagement() {
   }).sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate));
 
   const myNotifications = notifications.filter(n => String(n.userId) === String(currentUser.id));
-  const unreadNotifsCount = myNotifications.filter(n => !n.read).length;
+  const unreadNotifsCount = myNotifications.filter(n => !n.read_status).length;
 
   return (
     <div className={`${isGeneratingPDF ? 'min-h-screen h-auto overflow-visible' : 'h-screen overflow-hidden'} bg-slate-50 font-sans text-slate-800 flex flex-col md:flex-row print:bg-white print:block`}>
@@ -2191,46 +3308,65 @@ export default function TaskManagement() {
                </div>
                
                {isNotifOpen && (
-                   <>
+                 <>
                    <div className="fixed inset-0 z-[90] cursor-default" onClick={() => setIsNotifOpen(false)}></div>
                    <div className="fixed top-20 left-4 right-4 md:absolute md:inset-auto md:top-14 md:right-0 md:w-[400px] bg-white border border-slate-200/80 rounded-2xl shadow-2xl z-[100] overflow-hidden transform origin-top md:origin-top-right transition-all animate-in fade-in zoom-in-95">
-                     
                      <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/90 backdrop-blur-md">
-                       <h4 className="font-black text-slate-800 text-sm md:text-base">Notifikasi Baru</h4>
+                       <h4 className="font-black text-slate-800 text-sm md:text-base">Pusat Notifikasi</h4>
                        {unreadNotifsCount > 0 && (
                          <button type="button" onClick={handleReadAllNotifs} className="text-[10px] font-black text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-lg uppercase tracking-wider transition-colors shadow-sm">
-                           Bersihkan Semua
+                           Tandai Semua Dibaca
                          </button>
                        )}
                      </div>
-                     
+
                      <div className="max-h-[60vh] md:max-h-[450px] overflow-y-auto custom-scrollbar bg-white">
-                       {myNotifications.filter(n => !n.read).length === 0 ? (
+                       {myNotifications.length === 0 ? (
                          <div className="p-10 flex flex-col items-center justify-center text-center">
                            <div className="w-14 h-14 bg-slate-100 rounded-full flex items-center justify-center mb-3">
-                             <Bell className="w-6 h-6 text-blue-300 animate-bounce" />
+                             <Bell className="w-6 h-6 text-slate-300" />
                            </div>
-                           <p className="text-slate-500 text-xs md:text-sm font-bold">Semua pesan sudah dibaca.</p>
+                           <p className="text-slate-500 text-xs md:text-sm font-bold">Belum ada notifikasi.</p>
                          </div>
                        ) : (
-                         myNotifications.filter(n => !n.read).map(notif => (
-                           <div key={notif.id} onClick={() => handleReadNotification(notif)} className="p-4 border-b border-slate-50 hover:bg-blue-50/30 transition-colors cursor-pointer flex gap-3.5 bg-blue-50/10">
-                             <div className={`w-10 h-10 md:w-12 md:h-12 rounded-full shrink-0 shadow-sm border-2 border-white flex items-center justify-center ${notif.type === 'chat' ? 'bg-blue-100 text-blue-600' : 'bg-emerald-100 text-emerald-600'}`}>
-                               {notif.type === 'chat' ? <MessageSquare className="w-4 h-4 md:w-5 md:h-5" /> : <CheckSquare className="w-4 h-4 md:w-5 md:h-5" />}
+                         myNotifications.map(notif => (
+                           <div
+                             key={notif.id}
+                             onClick={() => handleReadNotification(notif)}
+                             className={`p-4 border-b border-slate-50 hover:bg-slate-50 transition-colors cursor-pointer flex gap-3.5 ${!notif.read_status ? 'bg-blue-50/20' : ''}`}
+                           >
+                             <div className={`w-10 h-10 rounded-full shrink-0 shadow-sm border-2 border-white flex items-center justify-center ${
+                               notif.type === 'mail' ? 'bg-indigo-100 text-indigo-600'
+                               : notif.type === 'chat' ? 'bg-blue-100 text-blue-600'
+                               : notif.type === 'deadline' ? 'bg-red-100 text-red-600'
+                               : (notif.type === 'applicant' || notif.type === 'hrd') ? 'bg-amber-100 text-amber-700'
+                               : notif.type === 'payslip' ? 'bg-sky-100 text-sky-600'
+                               : notif.type === 'finance' ? 'bg-teal-100 text-teal-600'
+                               : 'bg-emerald-100 text-emerald-600'
+                             }`}>
+                               {notif.type === 'mail' ? <Mail className="w-4 h-4" />
+                                 : notif.type === 'chat' ? <MessageSquare className="w-4 h-4" />
+                                 : notif.type === 'deadline' ? <ShieldAlert className="w-4 h-4" />
+                                 : (notif.type === 'applicant' || notif.type === 'hrd') ? <Users className="w-4 h-4" />
+                                 : notif.type === 'payslip' ? <FileText className="w-4 h-4" />
+                                 : notif.type === 'finance' ? <CreditCard className="w-4 h-4" />
+                                 : <CheckSquare className="w-4 h-4" />}
                              </div>
                              <div className="flex-1 min-w-0">
-                               <p className="text-xs md:text-sm leading-snug line-clamp-2 pr-2 font-black text-slate-800">{notif.message}</p>
+                               <p className={`text-xs md:text-sm leading-snug line-clamp-2 pr-2 ${!notif.read_status ? 'font-black text-slate-800' : 'font-medium text-slate-500'}`}>
+                                 {notif.message}
+                               </p>
                                <p className="text-[9px] md:text-[10px] text-slate-400 mt-1.5 flex items-center gap-1 font-bold tracking-wide">
-                                 <Clock className="w-3 h-3"/> {notif.time}
+                                 <Clock className="w-3 h-3" /> {notif.time}
                                </p>
                              </div>
-                             <div className="w-2 h-2 rounded-full bg-blue-500 mt-2 shrink-0"></div>
+                             {!notif.read_status && <div className="w-2 h-2 rounded-full bg-blue-500 mt-2 shrink-0"></div>}
                            </div>
                          ))
                        )}
                      </div>
                    </div>
-                  </>
+                 </>
                )}
 
                {/* AREA TOMBOL ATAS TELAH DIPINDAHKAN KE DALAM MENU MANAJEMEN TUGAS */}
@@ -3971,6 +5107,396 @@ export default function TaskManagement() {
                                  )}
                               </div>
                           </Card>
+                          {/* FULL WIDTH: PEMETAAN ATASAN LANGSUNG (STAFF PER DIVISI & LEVEL MANAGER) */}
+                          <Card className="lg:col-span-2 p-5 md:p-6 bg-white overflow-hidden shadow-sm border-0">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 border-b border-slate-100 pb-3">
+                              <div>
+                                <h4 className="text-xs font-black text-emerald-600 uppercase tracking-widest flex items-center gap-2">
+                                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Pemetaan Atasan Langsung (Tanda Tangan Laporan PDF)
+                                </h4>
+                                <p className="text-[10px] text-slate-500 font-medium mt-1">
+                                  Atur atasan langsung untuk seluruh <b>Staff per Divisi</b> (atau per individu jika ada pengecualian) serta <b>Level Manager</b>.
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleSaveManagerSupervisors}
+                                disabled={isSavingSupervisors}
+                                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-black shadow-sm transition-colors shrink-0 flex items-center justify-center gap-1.5"
+                              >
+                                <CheckCircle2 size={14}/> {isSavingSupervisors ? 'Menyimpan...' : 'Simpan Pemetaan Atasan'}
+                              </button>
+                            </div>
+
+                            {(() => {
+                              const activeStaffList = users.filter(u => !u.isResign && u.role === 'staff');
+                              const activeManagerList = users.filter(u => !u.isResign && u.role === 'manager');
+                              const direksiOptions = users.filter(u => !u.isResign && u.role === 'direksi');
+                              const managerOptions = users.filter(u => !u.isResign && u.role === 'manager');
+                              const adminOptions = users.filter(u => !u.isResign && u.role === 'admin');
+                              const q = supervisorSearch.trim().toLowerCase();
+
+                              // Kelompokkan Staff berdasarkan Divisi
+                              const staffByDivision = activeStaffList.reduce((acc, st) => {
+                                const divName = st.division || 'Tanpa Divisi';
+                                if (!acc[divName]) acc[divName] = [];
+                                acc[divName].push(st);
+                                return acc;
+                              }, {});
+
+                              const sortedDivNames = Object.keys(staffByDivision)
+                                .sort((a, b) => a.localeCompare(b))
+                                .filter(divName => {
+                                  if (!q) return true;
+                                  if (divName.toLowerCase().includes(q)) return true;
+                                  return staffByDivision[divName].some(
+                                    st => (st.name || '').toLowerCase().includes(q) || (st.nik || '').toLowerCase().includes(q)
+                                  );
+                                });
+
+                              const filteredManagers = activeManagerList
+                                .filter(m => !q || (m.name || '').toLowerCase().includes(q) || (m.division || '').toLowerCase().includes(q) || (m.nik || '').toLowerCase().includes(q))
+                                .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+                              const getSupNameById = (idVal) => {
+                                if (!idVal || idVal === '__BLANK__') return '';
+                                return users.find(u => String(u.id) === String(idVal))?.name || '';
+                              };
+
+                              return (
+                                <div className="space-y-4">
+                                  {/* TAB SWITCHER + PENCARIAN */}
+                                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                                    <div className="flex items-center gap-1.5 bg-slate-200/70 p-1 rounded-xl w-fit">
+                                      <button
+                                        type="button"
+                                        onClick={() => setSupervisorViewTab('staff')}
+                                        className={`px-3.5 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 ${
+                                          supervisorViewTab === 'staff' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        <Users size={14}/> Staff per Divisi ({activeStaffList.length})
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSupervisorViewTab('manager')}
+                                        className={`px-3.5 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 ${
+                                          supervisorViewTab === 'manager' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        <Briefcase size={14}/> Level Manager ({activeManagerList.length})
+                                      </button>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2 flex-1 md:justify-end">
+                                      <div className="relative flex-1 md:max-w-xs">
+                                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/>
+                                        <input
+                                          type="text"
+                                          value={supervisorSearch}
+                                          onChange={(e) => setSupervisorSearch(e.target.value)}
+                                          placeholder="Cari nama karyawan / divisi..."
+                                          className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:border-emerald-500"
+                                        />
+                                      </div>
+                                      {supervisorViewTab === 'staff' && sortedDivNames.length > 0 && (
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const next = {};
+                                              sortedDivNames.forEach(d => { next[d] = true; });
+                                              setExpandedSupDivs(next);
+                                            }}
+                                            className="px-2.5 py-2 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl text-[10px] font-bold text-slate-600"
+                                          >
+                                            Buka Semua
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setExpandedSupDivs({})}
+                                            className="px-2.5 py-2 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl text-[10px] font-bold text-slate-600"
+                                          >
+                                            Tutup Semua
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* KONTEN TAB 1: STAFF DIKELOMPOKKAN PER DIVISI */}
+                                  {supervisorViewTab === 'staff' && (
+                                    <div className="space-y-3 max-h-[55vh] overflow-y-auto custom-scrollbar pr-1">
+                                      {sortedDivNames.length === 0 ? (
+                                        <div className="p-6 text-center border-2 border-dashed border-slate-200 rounded-2xl bg-slate-50">
+                                          <p className="text-xs font-bold text-slate-400">Tidak ada data Staff / Divisi yang cocok.</p>
+                                        </div>
+                                      ) : (
+                                        sortedDivNames.map(divName => {
+                                          const divStaffAll = staffByDivision[divName].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+                                          const divStaffVisible = q && !divName.toLowerCase().includes(q)
+                                            ? divStaffAll.filter(st => (st.name || '').toLowerCase().includes(q) || (st.nik || '').toLowerCase().includes(q))
+                                            : divStaffAll;
+
+                                          const divKey = `div__${divName}`;
+                                          const divSupVal = managerSupervisors[divKey] || '';
+                                          const divSupName = getSupNameById(divSupVal);
+                                          const customCount = divStaffAll.filter(st => !!managerSupervisors[String(st.id)]).length;
+                                          const isOpen = q ? true : !!expandedSupDivs[divName];
+
+                                          return (
+                                            <div key={divName} className="border border-slate-200 rounded-2xl bg-white overflow-hidden shadow-xs">
+                                              {/* HEADER DIVISI + ATUR ATASAN DEFAULT PER DIVISI */}
+                                              <div
+                                                onClick={() => setExpandedSupDivs(p => ({ ...p, [divName]: !p[divName] }))}
+                                                className="px-4 py-3.5 bg-slate-50 hover:bg-emerald-50/40 cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors"
+                                              >
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                  <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                                                    <Building size={17}/>
+                                                  </div>
+                                                  <div className="min-w-0">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                      <h5 className="font-black text-slate-800 text-xs md:text-sm truncate">{divName}</h5>
+                                                      <span className="bg-slate-200 text-slate-700 text-[9px] font-black px-2 py-0.5 rounded-md">
+                                                        {divStaffAll.length} Staff
+                                                      </span>
+                                                      {customCount > 0 && (
+                                                        <span className="bg-blue-100 text-blue-700 text-[9px] font-black px-2 py-0.5 rounded-md">
+                                                          {customCount} Khusus
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                    <p className="text-[10px] font-bold text-slate-500 mt-0.5 truncate">
+                                                      Dept: {getDepartment(divName)} •{' '}
+                                                      {divSupVal === '__BLANK__' ? (
+                                                        <span className="text-amber-700">Default Divisi: Tulis Tangan (Kosong)</span>
+                                                      ) : divSupName ? (
+                                                        <span className="text-emerald-700">Atasan Divisi: {divSupName}</span>
+                                                      ) : (
+                                                        <span className="text-slate-400">Default Divisi: Otomatis</span>
+                                                      )}
+                                                    </p>
+                                                  </div>
+                                                </div>
+
+                                                {/* DROPDOWN ATASAN LANGSUNG PER DIVISI */}
+                                                <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                                  <div className="flex-1 lg:w-72">
+                                                    <label className="block text-[8px] font-black text-emerald-700 uppercase tracking-widest mb-1">
+                                                      Atasan Default Seluruh Staff Divisi Ini:
+                                                    </label>
+                                                    <select
+                                                      value={divSupVal}
+                                                      onChange={(e) => {
+                                                        const val = e.target.value;
+                                                        setManagerSupervisors(prev => {
+                                                          const next = { ...prev };
+                                                          if (!val) delete next[divKey];
+                                                          else next[divKey] = val;
+                                                          return next;
+                                                        });
+                                                      }}
+                                                      className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-xl text-[11px] font-bold text-slate-800 focus:outline-none focus:border-emerald-600 cursor-pointer"
+                                                    >
+                                                      <option value="">-- Otomatis (Pemberi Tugas / Manager Divisi) --</option>
+                                                      <option value="__BLANK__">-- Kosongkan (Ditulis Tangan di Print PDF) --</option>
+                                                      {managerOptions.length > 0 && (
+                                                        <optgroup label="Level Manager">
+                                                          {managerOptions.map(m => (
+                                                            <option key={m.id} value={m.id}>{m.name} ({m.position || 'Manager'} - {m.division || '-'})</option>
+                                                          ))}
+                                                        </optgroup>
+                                                      )}
+                                                      {direksiOptions.length > 0 && (
+                                                        <optgroup label="Level Direksi">
+                                                          {direksiOptions.map(d => (
+                                                            <option key={d.id} value={d.id}>{d.name} ({d.position || 'Direksi'})</option>
+                                                          ))}
+                                                        </optgroup>
+                                                      )}
+                                                      {adminOptions.length > 0 && (
+                                                        <optgroup label="Level Admin">
+                                                          {adminOptions.map(a => (
+                                                            <option key={a.id} value={a.id}>{a.name} ({a.position || 'Admin'})</option>
+                                                          ))}
+                                                        </optgroup>
+                                                      )}
+                                                    </select>
+                                                  </div>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setExpandedSupDivs(p => ({ ...p, [divName]: !p[divName] }))}
+                                                    className="mt-4 p-2 bg-white border border-slate-200 rounded-xl text-slate-500 hover:text-slate-900"
+                                                    title={isOpen ? 'Tutup Daftar Staff' : 'Buka Daftar Staff'}
+                                                  >
+                                                    {isOpen ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
+                                                  </button>
+                                                </div>
+                                              </div>
+
+                                              {/* DAFTAR STAFF DI DALAM DIVISI (OVERRIDE PER INDIVIDU) */}
+                                              {isOpen && (
+                                                <div className="p-4 border-t border-slate-200 bg-white">
+                                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                                    {divStaffVisible.map(st => {
+                                                      const personalVal = managerSupervisors[String(st.id)] || '';
+                                                      const personalName = getSupNameById(personalVal);
+                                                      const inheritLabel = divSupVal === '__BLANK__'
+                                                        ? 'Tulis Tangan'
+                                                        : divSupName
+                                                        ? divSupName
+                                                        : 'Otomatis';
+
+                                                      return (
+                                                        <div key={st.id} className="p-3.5 border border-slate-200 rounded-xl bg-slate-50/70 hover:bg-white hover:border-emerald-200 transition-colors flex flex-col gap-2">
+                                                          <div className="flex items-center justify-between gap-2">
+                                                            <div className="min-w-0">
+                                                              <p className="font-black text-slate-800 text-xs truncate">{st.name}</p>
+                                                              <p className="text-[9.5px] font-bold text-slate-500 uppercase truncate">
+                                                                {st.position || 'Staff'} • NIK: {st.nik || '-'}
+                                                              </p>
+                                                            </div>
+                                                            <span className={`text-[8.5px] font-black uppercase px-2 py-0.5 rounded-md border shrink-0 ${
+                                                              personalVal === '__BLANK__'
+                                                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                                : personalName
+                                                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                                                            }`}>
+                                                              {personalVal === '__BLANK__' ? 'Tulis Tangan' : personalName ? 'Khusus' : 'Ikut Divisi'}
+                                                            </span>
+                                                          </div>
+
+                                                          <select
+                                                            value={personalVal}
+                                                            onChange={(e) => {
+                                                              const val = e.target.value;
+                                                              setManagerSupervisors(prev => {
+                                                                const next = { ...prev };
+                                                                if (!val) delete next[String(st.id)];
+                                                                else next[String(st.id)] = val;
+                                                                return next;
+                                                              });
+                                                            }}
+                                                            className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-[11px] font-bold text-slate-800 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                                                          >
+                                                            <option value="">-- Ikuti Pengaturan Divisi ({inheritLabel}) --</option>
+                                                            <option value="__BLANK__">-- Kosongkan (Ditulis Tangan di Print PDF) --</option>
+                                                            {managerOptions.filter(m => String(m.id) !== String(st.id)).length > 0 && (
+                                                              <optgroup label="Level Manager">
+                                                                {managerOptions.filter(m => String(m.id) !== String(st.id)).map(m => (
+                                                                  <option key={m.id} value={m.id}>{m.name} ({m.position || 'Manager'} - {m.division || '-'})</option>
+                                                                ))}
+                                                              </optgroup>
+                                                            )}
+                                                            {direksiOptions.length > 0 && (
+                                                              <optgroup label="Level Direksi">
+                                                                {direksiOptions.map(d => (
+                                                                  <option key={d.id} value={d.id}>{d.name} ({d.position || 'Direksi'})</option>
+                                                                ))}
+                                                              </optgroup>
+                                                            )}
+                                                            {adminOptions.length > 0 && (
+                                                              <optgroup label="Level Admin">
+                                                                {adminOptions.map(a => (
+                                                                  <option key={a.id} value={a.id}>{a.name} ({a.position || 'Admin'})</option>
+                                                                ))}
+                                                              </optgroup>
+                                                            )}
+                                                          </select>
+                                                        </div>
+                                                      );
+                                                    })}
+                                                  </div>
+                                                </div>
+                                              )}
+                                            </div>
+                                          );
+                                        })
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* KONTEN TAB 2: LEVEL MANAGER */}
+                                  {supervisorViewTab === 'manager' && (
+                                    filteredManagers.length === 0 ? (
+                                      <div className="p-6 text-center border-2 border-dashed border-slate-200 rounded-2xl bg-slate-50">
+                                        <p className="text-xs font-bold text-slate-400">Belum ada akun pengguna dengan Role "Manager" yang cocok.</p>
+                                      </div>
+                                    ) : (
+                                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[50vh] overflow-y-auto custom-scrollbar pr-1">
+                                        {filteredManagers.map(mgr => {
+                                          const selectedSupId = managerSupervisors[String(mgr.id)] || '';
+                                          const mgrDireksiOpts = direksiOptions.filter(u => String(u.id) !== String(mgr.id));
+                                          const otherHigherOpts = users.filter(u => !u.isResign && (u.role === 'admin' || u.role === 'manager') && String(u.id) !== String(mgr.id));
+
+                                          return (
+                                            <div key={mgr.id} className="p-4 border border-slate-200 rounded-xl bg-slate-50 hover:bg-white hover:border-emerald-200 transition-colors shadow-sm flex flex-col gap-2.5">
+                                              <div className="flex items-center justify-between gap-2">
+                                                <div className="min-w-0">
+                                                  <p className="font-black text-slate-800 text-xs md:text-sm truncate">{mgr.name}</p>
+                                                  <p className="text-[10px] font-bold text-slate-500 uppercase truncate">
+                                                    {mgr.position || 'Manager'} • Divisi {mgr.division || '-'}
+                                                  </p>
+                                                </div>
+                                                <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-md border shrink-0 ${
+                                                  selectedSupId
+                                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                                                }`}>
+                                                  {selectedSupId ? 'Teratur' : 'Tulis Tangan'}
+                                                </span>
+                                              </div>
+
+                                              <div>
+                                                <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">
+                                                  Atasan Langsung (Mengetahui / Menyetujui):
+                                                </label>
+                                                <select
+                                                  value={selectedSupId}
+                                                  onChange={(e) => {
+                                                    const val = e.target.value;
+                                                    setManagerSupervisors(prev => {
+                                                      const next = { ...prev };
+                                                      if (!val) delete next[String(mgr.id)];
+                                                      else next[String(mgr.id)] = val;
+                                                      return next;
+                                                    });
+                                                  }}
+                                                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                                                >
+                                                  <option value="">-- Kosongkan (Ditulis Tangan di Hasil Print) --</option>
+                                                  {mgrDireksiOpts.length > 0 && (
+                                                    <optgroup label="Level Direksi">
+                                                      {mgrDireksiOpts.map(d => (
+                                                        <option key={d.id} value={d.id}>
+                                                          {d.name} ({d.position || 'Direksi'})
+                                                        </option>
+                                                      ))}
+                                                    </optgroup>
+                                                  )}
+                                                  {otherHigherOpts.length > 0 && (
+                                                    <optgroup label="Pimpinan / Manager Lainnya">
+                                                      {otherHigherOpts.map(o => (
+                                                        <option key={o.id} value={o.id}>
+                                                          {o.name} ({o.position || o.role.toUpperCase()})
+                                                        </option>
+                                                      ))}
+                                                    </optgroup>
+                                                  )}
+                                                </select>
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </Card>
                        </div>
                     </div>
                  )}
@@ -4130,14 +5656,23 @@ export default function TaskManagement() {
                                   
                                   {isEditingDesc ? (
                                     <div className="animate-in fade-in zoom-in-95 duration-200">
-                                       <textarea rows="4" className="w-full border-2 border-blue-200 rounded-xl p-3 focus:outline-none focus:border-blue-500 text-sm mb-3 bg-slate-50 focus:bg-white transition-colors" value={editDescText} onChange={e => setEditDescText(e.target.value)} />
+                                       {renderDescToolbar(editDescText, setEditDescText, 'edit-task-desc-textarea')}
+                                       <textarea
+                                         id="edit-task-desc-textarea"
+                                         rows="5"
+                                         placeholder="Ketik 1. + Spasi lalu Enter untuk numbering otomatis..."
+                                         className="w-full border-2 border-blue-200 rounded-xl p-3 focus:outline-none focus:border-blue-500 text-sm mb-3 bg-slate-50 focus:bg-white transition-colors"
+                                         value={editDescText}
+                                         onChange={e => setEditDescText(e.target.value)}
+                                         onKeyDown={e => handleSmartDescKeyDown(e, editDescText, setEditDescText)}
+                                       />
                                        <div className="flex gap-2 justify-end">
-                                         <button onClick={() => setIsEditingDesc(false)} className="text-[10px] font-bold text-slate-500 px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors">Batal</button>
-                                         <button onClick={handleSaveDescription} className="text-[10px] font-black text-white px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors">Simpan Perubahan</button>
+                                         <button type="button" onClick={() => setIsEditingDesc(false)} className="text-[10px] font-bold text-slate-500 px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors">Batal</button>
+                                         <button type="button" onClick={handleSaveDescription} className="text-[10px] font-black text-white px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors">Simpan Perubahan</button>
                                        </div>
                                     </div>
                                   ) : (
-                                    <div className="whitespace-pre-wrap">{selectedTask.description || 'Tidak ada deskripsi tambahan.'}</div>
+                                    <div>{renderFormattedDescription(selectedTask.description, 'Tidak ada deskripsi tambahan.', false)}</div>
                                   )}
                                 </div>
                               </div>
@@ -4190,10 +5725,14 @@ export default function TaskManagement() {
                                       {isUploading ? (<><Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" /> Proses...</>) : (<><Paperclip className="w-3.5 h-3.5"/> Galeri/Multi</>)}
                                     </label>
           
-                                    <input type="file" id="upload-kamera" accept="image/*" capture="environment" onChange={handleFileUpload} disabled={isUploading} className="hidden" />
-                                    <label htmlFor={isUploading ? "" : "upload-kamera"} className={`text-[10px] md:text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors shadow-sm ${isUploading ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed' : 'bg-slate-800 text-white cursor-pointer hover:bg-black border border-slate-900'}`}>
+                                    <button
+                                      type="button"
+                                      onClick={() => openTimemarkCamera('detail')}
+                                      disabled={isUploading}
+                                      className={`text-[10px] md:text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors shadow-sm ${isUploading ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed' : 'bg-slate-800 text-white cursor-pointer hover:bg-black border border-slate-900'}`}
+                                    >
                                       <Camera className="w-3.5 h-3.5"/> Kamera
-                                    </label>
+                                    </button>
                                   </div>
                                 </div>
           
@@ -4439,7 +5978,17 @@ export default function TaskManagement() {
                           )}
                           <div>
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Detail Pekerjaan</label>
-                            <textarea required rows="3" className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-blue-500 text-xs md:text-sm outline-none resize-none font-medium min-h-[100px]" value={newTask.description} onChange={e => setNewTask({...newTask, description: e.target.value})}></textarea>
+                            {renderDescToolbar(newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })), 'new-task-desc-regular')}
+                            <textarea
+                              id="new-task-desc-regular"
+                              required
+                              rows="4"
+                              placeholder="Ketik 1. + Spasi lalu Enter untuk numbering otomatis..."
+                              className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-blue-500 text-xs md:text-sm outline-none resize-y font-medium min-h-[110px]"
+                              value={newTask.description}
+                              onChange={e => setNewTask({ ...newTask, description: e.target.value })}
+                              onKeyDown={e => handleSmartDescKeyDown(e, newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })))}
+                            ></textarea>
                           </div>
                         </>
                       )}
@@ -4464,7 +6013,17 @@ export default function TaskManagement() {
                           </div>
                           <div>
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Detail Masalah</label>
-                            <textarea required rows="4" placeholder="Jelaskan secara detail masalah yang Anda alami..." className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-purple-500 text-xs md:text-sm outline-none resize-none font-medium" value={newTask.description} onChange={e => setNewTask({...newTask, description: e.target.value})}></textarea>
+                            {renderDescToolbar(newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })), 'new-task-desc-ticketing')}
+                            <textarea
+                              id="new-task-desc-ticketing"
+                              required
+                              rows="4"
+                              placeholder="Jelaskan detail masalah (ketik 1. + Spasi untuk numbering otomatis)..."
+                              className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-purple-500 text-xs md:text-sm outline-none resize-y font-medium"
+                              value={newTask.description}
+                              onChange={e => setNewTask({ ...newTask, description: e.target.value })}
+                              onKeyDown={e => handleSmartDescKeyDown(e, newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })))}
+                            ></textarea>
                           </div>
                         </>
                       )}
@@ -4478,7 +6037,16 @@ export default function TaskManagement() {
                           </div>
                           <div>
                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5">Keterangan Tambahan (Opsional)</label>
-                            <textarea rows="3" placeholder="Contoh: Lantai lobi sudah dipel dan kaca dibersihkan..." className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-emerald-500 text-xs md:text-sm outline-none resize-none font-medium" value={newTask.description} onChange={e => setNewTask({...newTask, description: e.target.value})}></textarea>
+                            {renderDescToolbar(newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })), 'new-task-desc-cleaning')}
+                            <textarea
+                              id="new-task-desc-cleaning"
+                              rows="3"
+                              placeholder="Contoh: 1. Lantai lobi sudah dipel (tekan Enter otomatis jadi 2.)"
+                              className="w-full px-3 py-2.5 border-2 border-slate-200 rounded-xl focus:border-emerald-500 text-xs md:text-sm outline-none resize-y font-medium"
+                              value={newTask.description}
+                              onChange={e => setNewTask({ ...newTask, description: e.target.value })}
+                              onKeyDown={e => handleSmartDescKeyDown(e, newTask.description, (val) => setNewTask(prev => ({ ...prev, description: val })))}
+                            ></textarea>
                           </div>
                         </>
                       )}
@@ -4495,10 +6063,14 @@ export default function TaskManagement() {
                               {isUploadingPhoto ? <><Loader2 className="w-3 h-3 animate-spin"/> Uploading...</> : <><Paperclip className="w-4 h-4"/> Galeri/Multi</>}
                             </label>
 
-                            <input type="file" id="upload-kamera-baru" accept="image/*" capture="environment" onChange={handleUploadCleaningPhoto} disabled={isUploadingPhoto} className="hidden" />
-                            <label htmlFor={isUploadingPhoto ? "" : "upload-kamera-baru"} className={`text-[10px] font-bold px-3 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm ${isUploadingPhoto ? 'bg-slate-200 text-slate-500' : 'bg-slate-900 text-white hover:bg-black'}`}>
+                            <button
+                              type="button"
+                              onClick={() => openTimemarkCamera('new_task')}
+                              disabled={isUploadingPhoto}
+                              className={`text-[10px] font-bold px-3 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm ${isUploadingPhoto ? 'bg-slate-200 text-slate-500' : 'bg-slate-900 text-white hover:bg-black'}`}
+                            >
                               <Camera className="w-4 h-4"/> Kamera
-                            </label>
+                            </button>
                           </div>
                         </div>
                         <div className="flex flex-col gap-2 mt-3">
@@ -5142,88 +6714,245 @@ export default function TaskManagement() {
                   <h3 className="text-[10px] font-black text-slate-800 uppercase tracking-wider mb-2">
                     II. Rincian & Catatan Pekerjaan
                   </h3>
-                  <div className="w-full border border-slate-400 bg-slate-50/60 p-3.5 min-h-[80px]">
-                    <p className="text-[10px] font-semibold text-slate-800 whitespace-pre-wrap leading-relaxed break-words">
-                      {selectedTask.description || 'Tidak ada catatan atau deskripsi tambahan pada pekerjaan ini.'}
-                    </p>
+                  <div className="w-full border border-slate-400 bg-slate-50/60 p-3.5 min-h-[80px] text-[10px] font-semibold text-slate-800">
+                    {renderFormattedDescription(
+                      selectedTask.description,
+                      'Tidak ada catatan atau deskripsi tambahan pada pekerjaan ini.',
+                      true
+                    )}
                   </div>
                 </div>
 
-                {/* BAGIAN III: DOKUMENTASI FOTO LAMPIRAN */}
-                <div className="mb-6">
-                  <div className="flex items-center justify-between mb-2 pdf-no-break">
-                    <h3 className="text-[10px] font-black text-slate-800 uppercase tracking-wider">
+                {/* BAGIAN III: DOKUMENTASI FOTO LAMPIRAN (KOMPAK 3 KOLOM, RASIO ASLI & CAPTION RAPI) */}
+                <div className="mb-4">
+                  <div className="flex items-center justify-between mb-1.5 pdf-no-break">
+                    <h3 className="text-[9.5px] font-black text-slate-800 uppercase tracking-wider">
                       III. Dokumentasi & Lampiran Bukti Foto
                     </h3>
-                    <span className="text-[9px] font-bold text-slate-500">
+                    <span className="text-[8.5px] font-bold text-slate-500">
                       Total Lampiran Foto: {imageAttachments.length} Foto
                     </span>
                   </div>
 
                   {imageAttachments.length === 0 ? (
-                    <div className="w-full border border-slate-300 bg-slate-50/40 py-6 text-center text-[9.5px] font-bold text-slate-400 pdf-no-break">
+                    <div className="w-full border border-slate-300 bg-slate-50/40 py-4 text-center text-[9px] font-bold text-slate-400 pdf-no-break">
                       Tidak ada lampiran foto dokumentasi pada pekerjaan ini.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 gap-3.5">
-                      {imageAttachments.map((img, idx) => {
-                        const imgSrc = pdfTaskImages[img.id || img.url] || img.url;
-                        return (
-                          <div
-                            key={img.id || idx}
-                            className="border border-slate-400 bg-white p-2 flex flex-col justify-between pdf-no-break"
-                          >
-                            <div className="w-full h-[190px] bg-slate-100 flex items-center justify-center overflow-hidden border border-slate-200">
-                              <img
-                                src={imgSrc}
-                                alt={img.name || `Foto ${idx + 1}`}
-                                className="max-w-full max-h-full object-contain"
-                                crossOrigin="anonymous"
-                              />
-                            </div>
-                            <div className="pt-2 mt-1.5 border-t border-slate-200 flex items-center justify-between gap-2 text-[8.5px]">
-                              <span className="font-black text-slate-800 truncate pb-2">
-                                Foto {idx + 1}: {img.name || 'Dokumentasi'}
-                              </span>
-                              <span className="font-bold text-slate-500 shrink-0 uppercase">
-                                Oleh: {getUserName(img.uploaderId)}
-                              </span>
-                            </div>
+                    <div>
+                      {(() => {
+                        const photoRows = [];
+                        for (let i = 0; i < imageAttachments.length; i += 3) {
+                          photoRows.push(imageAttachments.slice(i, i + 3));
+                        }
+                        return photoRows.map((rowImgs, rowIdx) => (
+                          <div key={rowIdx} className="flex gap-2.5 mb-2.5 pdf-no-break pdf-smart-block">
+                            {rowImgs.map((img, colIdx) => {
+                              const globalIdx = rowIdx * 3 + colIdx;
+                              const imgSrc = pdfTaskImages[img.id || img.url] || img.url;
+                              return (
+                                <div
+                                  key={img.id || globalIdx}
+                                  className="w-[231px] shrink-0 border border-slate-400 bg-white p-1.5 flex flex-col justify-between"
+                                >
+                                  <div className="w-full h-[145px] bg-slate-100 flex items-center justify-center overflow-hidden border border-slate-200 p-0.5">
+                                    <img
+                                      src={imgSrc}
+                                      alt={`Foto Bukti ${globalIdx + 1}`}
+                                      style={{ maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto', display: 'block' }}
+                                      crossOrigin="anonymous"
+                                    />
+                                  </div>
+                                  <div className="pt-1.5 pb-1.5 px-1 mt-1 border-t border-slate-200 flex items-start justify-between gap-2 text-[8px] leading-[1.4]">
+                                    <span className="font-black text-slate-800 shrink-0">
+                                      Foto Bukti #{globalIdx + 1}
+                                    </span>
+                                    <span className="font-bold text-slate-600 uppercase text-right break-words">
+                                      {getUserName(img.uploaderId)}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
-                        );
-                      })}
+                        ));
+                      })()}
                     </div>
                   )}
                 </div>
 
-                {/* BAGIAN IV: BLOK PENGESAHAN / TANDA TANGAN */}
-                <div className="flex justify-between items-end pt-6 pb-4 px-8 border-t border-slate-300 pdf-no-break">
-                  <div className="text-center w-52">
-                    <p className="text-[10px] font-bold text-slate-700 leading-snug">
-                      Mengetahui / Menyetujui,<br />
-                      <span className="font-black text-slate-900">Pemberi Tugas / Atasan</span>
-                    </p>
-                    <div className="h-14"></div>
-                    <p className="font-black text-slate-900 border-t border-slate-800 pt-1.5 pb-1 uppercase text-[10px] leading-normal">
-                      {selectedTask.approved_by ? getUserName(selectedTask.approved_by) : getUserName(selectedTask.assignedBy)}
-                    </p>
-                  </div>
+                {/* BAGIAN IV: BLOK PENGESAHAN / TANDA TANGAN (TUNGGAL & OTOMATIS SESUAI HIERARKI) */}
+                {(() => {
+                  const picUserObj = firstAssignee || creatorUser || null;
+                  const picDisplayName = picUserObj?.name || getAssigneesNames(selectedTask.assignedTo).split(',')[0];
+                  const picDisplayRole = picUserObj?.position || 'Pelaksana Pekerjaan (PIC)';
+                  const approverInfo = resolveTaskApprover(selectedTask, picUserObj);
 
-                  <div className="text-center w-52">
-                    <p className="text-[10px] font-bold text-slate-700 leading-snug">
-                      Tangerang Selatan, {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}<br />
-                      <span className="font-black text-slate-900">Pelaksana Pekerjaan (PIC)</span>
-                    </p>
-                    <div className="h-14"></div>
-                    <p className="font-black text-slate-900 border-t border-slate-800 pt-1.5 pb-1 uppercase text-[10px] leading-normal">
-                      {getAssigneesNames(selectedTask.assignedTo).split(',')[0]}
-                    </p>
-                  </div>
-                </div>
+                  return (
+                    <div className="flex justify-between items-end pt-5 pb-4 px-8 border-t border-slate-300 pdf-no-break pdf-smart-block">
+                      <div className="text-center w-56">
+                        <p className="text-[9.5px] font-bold text-slate-700 leading-snug">
+                          Mengetahui / Menyetujui,<br />
+                          <span className="font-black text-slate-900">{approverInfo.label}</span>
+                        </p>
+                        <div className="h-14"></div>
+                        <p className={`border-t border-slate-800 pt-1.5 pb-1 uppercase text-[9.5px] leading-normal ${
+                          approverInfo.isBlank ? 'font-semibold text-slate-400 tracking-widest' : 'font-black text-slate-900'
+                        }`}>
+                          {approverInfo.isBlank ? '( ......................................... )' : approverInfo.name}
+                        </p>
+                      </div>
+
+                      <div className="text-center w-56">
+                        <p className="text-[9.5px] font-bold text-slate-700 leading-snug">
+                          Tangerang Selatan, {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}<br />
+                          <span className="font-black text-slate-900">{picDisplayRole}</span>
+                        </p>
+                        <div className="h-14"></div>
+                        <p className="font-black text-slate-900 border-t border-slate-800 pt-1.5 pb-1 uppercase text-[9.5px] leading-normal">
+                          {picDisplayName}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           );
         })()}
+
+        {/* === MODAL KAMERA LIVE TIMEMARK === */}
+        {isCameraModalOpen && (
+          <div className="fixed inset-0 bg-black z-[250] flex flex-col justify-between print:hidden">
+            {/* TOP BAR KAMERA */}
+            <div className="px-4 py-3 bg-gradient-to-b from-black/85 to-transparent flex items-center justify-between z-20 text-white">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 bg-white rounded-lg p-1 flex items-center justify-center shrink-0">
+                  <img src="/Logo_apps.png" alt="Logo" className="w-full h-full object-contain" />
+                </div>
+                <div>
+                  <p className="text-xs font-black tracking-wider uppercase text-amber-400 leading-none">Timemark Camera</p>
+                  <p className="text-[10px] text-slate-300 font-semibold mt-0.5">{sysConfig.brandName}</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={fetchTimemarkLocation}
+                  disabled={cameraLocation.loading}
+                  className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 text-white rounded-xl text-[10px] font-bold flex items-center gap-1.5 backdrop-blur-sm transition"
+                  title="Perbarui Lokasi GPS"
+                >
+                  <MapPin className={`w-3.5 h-3.5 text-amber-400 ${cameraLocation.loading ? 'animate-pulse' : ''}`} />
+                  <span className="hidden sm:inline">{cameraLocation.loading ? 'Mencari GPS...' : 'Refresh GPS'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closeTimemarkCamera}
+                  disabled={isCapturingPhoto}
+                  className="p-2 bg-white/15 hover:bg-red-600 text-white rounded-full transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* AREA VIEWFINDER LIVE + OVERLAY TIMEMARK */}
+            <div className="relative flex-1 flex items-center justify-center bg-black overflow-hidden">
+              {cameraError ? (
+                <div className="max-w-sm mx-4 p-6 bg-slate-900 border border-slate-700 rounded-2xl text-center text-white space-y-3">
+                  <AlertCircle className="w-10 h-10 text-red-400 mx-auto" />
+                  <p className="text-xs font-bold leading-relaxed">{cameraError}</p>
+                  <button
+                    type="button"
+                    onClick={() => startTimemarkStream(cameraFacingMode)}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl text-xs font-black"
+                  >
+                    Coba Buka Kamera Lagi
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <video
+                    ref={cameraVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-contain"
+                  />
+
+                  {/* PREVIEW OVERLAY TIMEMARK (SAMA PERSIS DENGAN HASIL BURN-IN FOTO) */}
+                  <div className="absolute bottom-4 left-4 right-4 md:max-w-lg bg-slate-900/75 backdrop-blur-sm border border-white/20 border-l-4 border-l-amber-500 rounded-xl p-3 flex items-center gap-3 text-white shadow-xl pointer-events-none">
+                    <div className="w-12 h-12 bg-white rounded-lg p-1.5 flex items-center justify-center shrink-0">
+                      <img src="/Logo_apps.png" alt="Logo" className="w-full h-full object-contain" />
+                    </div>
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <p className="text-[10px] font-black text-amber-400 uppercase tracking-widest truncate">
+                        {sysConfig.brandName}
+                      </p>
+                      <p className="text-lg md:text-xl font-black tracking-tight tabular-nums leading-none mt-0.5">
+                        {liveClock.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/\./g, ':')} WIB
+                      </p>
+                      <p className="text-[11px] font-bold text-slate-100 mt-1">
+                        {liveClock.toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })}
+                      </p>
+                      <p className="text-[10px] text-slate-300 mt-0.5 line-clamp-2 leading-snug">
+                        {cameraLocation.address}
+                      </p>
+                      <p className="text-[9px] text-slate-400 font-semibold mt-0.5 truncate">
+                        PIC: {currentUser?.name || '-'}{cameraLocation.coordsText ? ` • GPS: ${cameraLocation.coordsText}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* BOTTOM BAR: TOMBOL SHUTTER & PUTAR KAMERA */}
+            <div className="px-6 py-5 bg-slate-950/95 border-t border-white/10 flex items-center justify-around z-20 pb-safe">
+              <button
+                type="button"
+                onClick={() => setCameraFacingMode(prev => prev === 'environment' ? 'user' : 'environment')}
+                disabled={isCapturingPhoto || !!cameraError}
+                className="flex flex-col items-center gap-1 text-white/80 hover:text-white disabled:opacity-40 transition"
+              >
+                <div className="w-11 h-11 rounded-full bg-white/15 flex items-center justify-center">
+                  <RefreshCw className="w-5 h-5" />
+                </div>
+                <span className="text-[9px] font-bold uppercase tracking-wider">Putar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCaptureTimemarkPhoto}
+                disabled={isCapturingPhoto || !!cameraError}
+                className="w-18 h-18 p-1.5 rounded-full border-4 border-white flex items-center justify-center active:scale-95 disabled:opacity-50 transition-transform"
+                title="Ambil Foto Timemark"
+              >
+                <div className="w-14 h-14 rounded-full bg-white hover:bg-amber-400 flex items-center justify-center transition-colors">
+                  {isCapturingPhoto ? (
+                    <Loader2 className="w-7 h-7 text-slate-900 animate-spin" />
+                  ) : (
+                    <Camera className="w-7 h-7 text-slate-900" />
+                  )}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={closeTimemarkCamera}
+                disabled={isCapturingPhoto}
+                className="flex flex-col items-center gap-1 text-white/80 hover:text-red-400 disabled:opacity-40 transition"
+              >
+                <div className="w-11 h-11 rounded-full bg-white/15 flex items-center justify-center">
+                  <X className="w-5 h-5" />
+                </div>
+                <span className="text-[9px] font-bold uppercase tracking-wider">Batal</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* === MODAL BACKUP & RESET DATABASE === */}
         {isBackupModalOpen && (
@@ -5290,6 +7019,7 @@ export default function TaskManagement() {
         .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
         .mb-safe { margin-bottom: env(safe-area-inset-bottom); }
         .pdf-no-break { page-break-inside: avoid !important; break-inside: avoid !important; }
+        .pdf-force-break { page-break-before: always !important; break-before: page !important; }
 
         @media print {
           @page { size: A4 portrait; margin: 1cm; }

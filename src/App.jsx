@@ -12,6 +12,7 @@ import PortalHome from './components/PortalHome';
 import FinanceDashboard from './components/FinanceDashboard';
 import Communication from './components/Communication';
 import ParkingDashboard from './components/ParkingDashboard';
+import PublicPayslip from './components/PublicPayslip';
 
 // Komponen Proteksi Rute Umum
 const ProtectedRoute = ({ children }) => {
@@ -100,6 +101,8 @@ export default function App() {
         <Route path="/communication" element={<Communication />} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
+
+        <Route path="/payslip-portal" element={<PublicPayslip />} />
       </Routes>
     </Router>
   );

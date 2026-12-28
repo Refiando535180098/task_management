@@ -223,6 +223,23 @@ const Communication = () => {
       const { error: recErr } = await supabase.from('portal_message_recipients').insert(recipientPayloads);
       if (recErr) throw recErr;
 
+      // Kirim notifikasi ke Portal Home untuk semua penerima (TO, CC, BCC)
+      const uniqueRecipientIds = [...new Set([...formTo, ...formCc, ...formBcc])]
+        .filter(id => String(id) !== String(user.id));
+
+      if (uniqueRecipientIds.length > 0) {
+        const timeNow = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+        const mailNotifs = uniqueRecipientIds.map(rid => ({
+          userId: rid,
+          type: 'mail',
+          message: `✉️ Pesan Internal dari ${user.name}: "${subject}"`,
+          read_status: false,
+          time: timeNow,
+          taskId: linkedTask?.id || null
+        }));
+        await supabase.from('notifications').insert(mailNotifs);
+      }
+
       alert("Pesan berhasil dikirim!");
       setFormTo([]); setFormCc([]); setFormBcc([]); setSubject(''); setBody(''); setAttachment(null); setLinkedTask(null);
       setActiveFolder('sent');

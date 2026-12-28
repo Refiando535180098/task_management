@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import OneSignal from 'react-onesignal';
 import { 
   ClipboardList, Users, LogOut, Settings, X, Search, LayoutDashboard, ImagePlus, 
   Trash2, Calendar, UserCircle, RefreshCw, KeyRound, ShieldAlert, Bell, BellOff, // <-- Tambahkan BellOff
@@ -8,6 +7,11 @@ import {
 } from 'lucide-react';
 import { supabase } from '../supabase'; 
 import * as XLSX from 'xlsx';
+import {
+  sendNotifications,
+  checkTaskDeadlineAndOverdue,
+  broadcastNotifSync,
+} from '../utils/notificationHelper';
 
 const PortalHome = () => {
   const navigate = useNavigate();
@@ -16,6 +20,10 @@ const PortalHome = () => {
   const [activeSettingsTab, setActiveSettingsTab] = useState('profile');
   const [allUsers, setAllUsers] = useState([]);
   const [search, setSearch] = useState('');
+  // State Panel Kelola Akses 1 Halaman (Desktop/Laptop)
+  const [selectedAccessUserId, setSelectedAccessUserId] = useState(null);
+  const [accessDivFilter, setAccessDivFilter] = useState('');
+  const [savingAccessUserId, setSavingAccessUserId] = useState(null);
 
   // Tambahkan di area deklarasi state (di bawah state pengguna/pencarian)
   const [notifications, setNotifications] = useState([]);
@@ -70,20 +78,16 @@ const PortalHome = () => {
     hrd: true
   });
 
-  // Load preferensi saat user login
+  // Load preferensi notifikasi per menu (OneSignal dinonaktifkan sementara)
   useEffect(() => {
-    if (user?.id) { 
-      try {
-        OneSignal.init({
-          appId: "69d9f780-2a9f-4490-8aef-a7e8fa96fe2f",
-        }).then(() => {
-          OneSignal.login(String(user.id)); 
-        });
-      } catch (error) {
-        console.error("OneSignal Error:", error);
+    if (!user?.id) return;
+    try {
+      const savedPrefs = localStorage.getItem(`syntegra_notif_prefs_${user.id}`);
+      if (savedPrefs) {
+        setMenuNotifPrefs(prev => ({ ...prev, ...JSON.parse(savedPrefs) }));
       }
-    }
-  }, [user]);
+    } catch (e) {}
+  }, [user?.id]);
 
   // Fungsi toggle per menu
   const handleToggleMenuNotif = async (e, menuKey, menuName) => {
@@ -186,19 +190,13 @@ const PortalHome = () => {
     }
   }, []);
 
-  // Fungsi saat tombol Izinkan diklik
+  // Fungsi saat tombol Izinkan diklik (menggunakan izin notifikasi bawaan browser)
   const handleAllowNotification = async () => {
     try {
-      // Meminta izin lewat OneSignal
-      await OneSignal.Notifications.requestPermission();
-      
-      // Cek apakah karyawan mengeklik "Allow" atau "Block" di browser
-      if (Notification.permission === "granted") {
+      const permission = await Notification.requestPermission();
+      if (permission === "granted") {
         setShowNotifPrompt(false);
-        // FORCE REFRESH: Otomatis memuat ulang halaman agar update terbaru Vercel masuk
-        window.location.reload(); 
-      } else if (Notification.permission === "denied") {
-        // Jika ditolak, modal tetap menahan layar (tidak bisa ditutup)
+      } else if (permission === "denied") {
         setShowNotifPrompt(true);
       }
     } catch (error) {
@@ -385,22 +383,140 @@ const PortalHome = () => {
     }
   };
 
+  // Update 1 hak akses (Optimistic Update: instan tanpa lag/kedip)
   const updatePermission = async (userId, field, value) => {
-    await fetchUsers();
-    await refreshUserData();
+    setSavingAccessUserId(userId);
+    setAllUsers(prev => prev.map(u => String(u.id) === String(userId) ? { ...u, [field]: value } : u));
 
     const { error } = await supabase
       .from('initial_users')
       .update({ [field]: value })
       .eq('id', userId);
 
+    setSavingAccessUserId(null);
     if (error) {
-      alert(error.message);
+      alert('Gagal mengubah hak akses: ' + error.message);
+      fetchUsers();
       return;
     }
 
-    fetchUsers();
+    if (String(user?.id) === String(userId)) {
+      setUser(prev => {
+        const updated = { ...prev, [field]: value };
+        localStorage.setItem('syntegra_user_session', JSON.stringify(updated));
+        return updated;
+      });
+    }
   };
+
+  // Update banyak hak akses sekaligus (untuk tombol "Pilih Semua / Matikan Semua" per Modul)
+  const updateBulkPermissions = async (userId, fieldsObj) => {
+    setSavingAccessUserId(userId);
+    setAllUsers(prev => prev.map(u => String(u.id) === String(userId) ? { ...u, ...fieldsObj } : u));
+
+    const { error } = await supabase
+      .from('initial_users')
+      .update(fieldsObj)
+      .eq('id', userId);
+
+    setSavingAccessUserId(null);
+    if (error) {
+      alert('Gagal mengubah hak akses massal: ' + error.message);
+      fetchUsers();
+      return;
+    }
+
+    if (String(user?.id) === String(userId)) {
+      setUser(prev => {
+        const updated = { ...prev, ...fieldsObj };
+        localStorage.setItem('syntegra_user_session', JSON.stringify(updated));
+        return updated;
+      });
+    }
+  };
+
+  // Definisi Lengkap Semua Modul & Sub-Menu (Menggunakan Kolom Database yang Sudah Ada)
+  const ACCESS_MODULES = [
+    {
+      id: 'portal_umum',
+      title: '1. Menu Umum, Komunikasi & Portal',
+      accent: 'slate',
+      items: [
+        { key: 'can_access_task', label: 'Akses Menu Task Management', defaultTrue: true },
+        { key: 'can_access_mail', label: 'Akses Pesan Internal (Mail)', defaultTrue: true },
+        { key: 'can_access_payslip', label: 'Akses Slip Gaji Saya', defaultTrue: true },
+        { key: 'can_manage_portal_info', label: 'Kelola Pengumuman & Banner' },
+        { key: 'can_manage_hrd_users', label: 'Kelola Akses Pengguna Portal' },
+      ]
+    },
+    {
+      id: 'task_mgmt',
+      title: '2. Sub-Menu Task Management',
+      accent: 'blue',
+      items: [
+        { key: 'tm_assign_tasks', label: 'Beri & Delegasi Tugas' },
+        { key: 'tm_access_all_tasks', label: 'Akses Semua Pekerjaan (Global)' },
+        { key: 'tm_delete_tasks', label: 'Hapus Tugas (Bypass)' },
+        { key: 'tm_helpdesk_viewer', label: 'Sub-Menu Helpdesk IT' },
+        { key: 'tm_monitor_division', label: 'Sub-Menu Pantau Tim Divisi' },
+        { key: 'tm_print_reports', label: 'Sub-Menu Laporan, Cetak & History KPI' },
+        { key: 'tm_view_executive_summary', label: 'Executive Summary Dashboard' },
+        { key: 'tm_manage_system', label: 'Sub-Menu Konfigurasi Sistem TM' },
+        { key: 'cleaningAccess', label: 'Fitur Laporan OB / Cleaning' },
+      ]
+    },
+    {
+      id: 'hrd',
+      title: '3. Modul HRD, Recruitment & HRIS',
+      accent: 'amber',
+      items: [
+        { key: 'has_portal_access', label: 'Akses Utama Menu HRD' },
+        { key: 'can_access_recruitment', label: 'Sub-Menu Recruitment (Pelamar & Bank Data)' },
+        { key: 'can_access_hris', label: 'Sub-Menu HRIS Karyawan' },
+        { key: 'can_access_hrd_payslip', label: 'Sub-Menu Sistem Payslip (HRD)' },
+        { key: 'can_access_hrd_attendance', label: 'Sub-Menu Rekap Absensi & KPI' },
+        { key: 'can_access_hrd_site_settings', label: 'Sub-Menu Pengaturan Site & Posisi' },
+        { key: 'can_create_hrd', label: 'Hak Tambah Data HRD' },
+        { key: 'can_edit_hrd', label: 'Hak Edit & Mutasi Data HRD' },
+        { key: 'can_delete_hrd', label: 'Hak Hapus Data HRD / Payslip' },
+      ]
+    },
+    {
+      id: 'finance',
+      title: '4. Modul Finance & Sub-Menu',
+      accent: 'emerald',
+      items: [
+        { key: 'can_access_finance', label: 'Akses Utama Modul Finance' },
+        { key: 'can_access_finance_dashboard', label: 'Sub-Menu Dashboard Finance' },
+        { key: 'can_access_cashflow', label: 'Sub-Menu Arus Kas (Cashflow)' },
+        { key: 'can_manage_cashflow', label: 'Input / Kelola Arus Kas' },
+        { key: 'can_manage_payroll', label: 'Sub-Menu Payroll Karyawan' },
+        { key: 'can_access_invoice', label: 'Sub-Menu Tagihan (Invoice)' },
+        { key: 'can_manage_finance', label: 'Sub-Menu Cost Control & Kelola Invoice' },
+        { key: 'can_access_finance_report', label: 'Sub-Menu Laporan Komparasi' },
+        { key: 'can_approve_finance', label: 'Sub-Menu Pusat Approval Finance' },
+        { key: 'can_access_finance_settings', label: 'Sub-Menu Pengaturan Keuangan' },
+      ]
+    },
+    {
+      id: 'parkir',
+      title: '5. Modul Parkir & Sub-Menu',
+      accent: 'purple',
+      items: [
+        { key: 'pkr_access_menu', label: 'Akses Utama Modul Parkir' },
+        { key: 'pkr_submit_report', label: 'Sub-Menu Lapor Income Baru' },
+        { key: 'pkr_view_log_harian', label: 'Sub-Menu Ringkasan & Log Laporan' },
+        { key: 'pkr_view_global', label: 'Data Global (Semua Pasar)' },
+        { key: 'pkr_view_chart_daily', label: 'Grafik Trend Harian' },
+        { key: 'pkr_view_chart_shift', label: 'Grafik Sebaran Shift' },
+        { key: 'pkr_view_chart_market', label: 'Grafik Total Semua Pasar' },
+        { key: 'pkr_view_chart_monthly', label: 'Grafik 12 Bulan' },
+        { key: 'pkr_view_qty', label: 'Tampilkan Data Quantity (Unit)' },
+        { key: 'pkr_access_setting', label: 'Sub-Menu Setting Markup' },
+        { key: 'pkr_view_markup', label: 'Tampilkan Data Termarkup' },
+      ]
+    }
+  ];
 
   useEffect(() => {
     refreshUserData();
@@ -409,7 +525,7 @@ const PortalHome = () => {
 
     const session = JSON.parse(localStorage.getItem('syntegra_user_session'));
 
-    if (session?.role === 'admin') fetchUsers();
+    if (session?.role === 'admin' || session?.can_manage_hrd_users === true) fetchUsers();
 
     const dateOptions = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
     setCurrentDate(new Date().toLocaleDateString('id-ID', dateOptions));
@@ -625,85 +741,206 @@ const PortalHome = () => {
     if (!error) fetchMarkets();
   };
 
-  // Fungsi mengambil notifikasi
+  // Helper: Cek apakah tipe notifikasi diizinkan oleh toggle preferensi user
+  const isNotifTypeAllowed = (notifType) => {
+    if (notifType === 'mail') return menuNotifPrefs.mail !== false;
+    if (notifType === 'applicant' || notifType === 'hrd') return menuNotifPrefs.hrd !== false;
+    if (notifType === 'payslip') return menuNotifPrefs.payslip !== false;
+    if (notifType === 'finance') return menuNotifPrefs.finance !== false;
+    return menuNotifPrefs.task !== false;
+  };
+
+  // Helper: Bunyikan suara + tampilkan Pop-up Browser/HP
+  const triggerLocalAlert = (title, body, notifType = 'task') => {
+    if (!isNotifTypeAllowed(notifType)) return;
+    const notifSound = new Audio('/Notif_suara.mp3');
+    notifSound.play().catch(() => {});
+
+    if ("Notification" in window && Notification.permission === "granted") {
+      new Notification(title, {
+        body,
+        icon: '/Logo_apps.png',
+        badge: '/Logo_apps.png',
+        vibrate: [200, 100, 200]
+      });
+    }
+  };
+
+  // Fungsi mengambil notifikasi dari Supabase (dengan error logging & tipe ID aman)
   const fetchNotifications = async () => {
     if (!user?.id) return;
     const { data, error } = await supabase
       .from('notifications')
       .select('*')
-      .eq('userId', user.id)
-      .order('id', { ascending: false });
+      .eq('userId', Number(user.id))
+      .order('id', { ascending: false })
+      .limit(60);
 
-    if (data && !error) {
-      setNotifications(data);
+    if (error) {
+      console.error('[PortalHome] Gagal mengambil notifikasi:', error.message);
+      return;
     }
+    setNotifications(data || []);
   };
 
-  // Effect untuk Realtime & Pop-up Browser
+  // Effect Realtime + Mirror Sync + Polling 10 detik + Engine Deadline/Overdue
   useEffect(() => {
     if (!user?.id) return;
+
     fetchNotifications();
+    checkTaskDeadlineAndOverdue(user.id, menuNotifPrefs.task !== false).then((inserted) => {
+      if (inserted) fetchNotifications();
+    });
 
     const notifChannel = supabase
-      .channel('portal-realtime-notifs')
+      .channel(`portal-realtime-notifs-${user.id}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
-        // Hanya proses jika notifikasi ditujukan untuk user yang sedang login
         if (String(payload.new.userId) === String(user.id)) {
           fetchNotifications();
-
-          // 1. Putar Suara
-          const notifSound = new Audio('/Notif_suara.mp3');
-          notifSound.play().catch(e => console.log("Suara standby menunggu interaksi user"));
-
-          // 2. Munculkan Pop-up Browser/Status Bar HP
-          if ("Notification" in window && Notification.permission === "granted") {
-            const notifTitle = payload.new.type === 'chat' ? "Pesan Baru" : "Notifikasi Sistem";
-            new Notification(notifTitle, {
-              body: payload.new.message,
-              icon: '/Logo_apps.png',
-              badge: '/Logo_apps.png',
-              vibrate: [200, 100, 200]
-            });
-          }
+          const titleMap = {
+            mail: 'Pesan Internal Baru',
+            chat: 'Chat Tugas Baru',
+            task: 'Tugas Baru Masuk',
+            deadline: 'Pengingat Deadline / Overdue',
+            applicant: 'Pelamar Baru Masuk',
+            hrd: 'Info HRD / Rekrutmen',
+            payslip: 'Slip Gaji Tersedia',
+            finance: 'Info Finance / Approval',
+            system: 'Update Aktivitas Tugas',
+          };
+          triggerLocalAlert(titleMap[payload.new.type] || 'Notifikasi Sistem', payload.new.message, payload.new.type);
         }
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications' }, () => fetchNotifications())
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'notifications' }, () => fetchNotifications())
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications' }, (payload) => {
+        if (!payload.new?.userId || String(payload.new.userId) === String(user.id)) {
+          fetchNotifications();
+        }
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'notifications' }, () => {
+        fetchNotifications();
+      })
       .subscribe();
+
+    // Sinkronisasi instan antar halaman/tab (Mirror dengan TaskManagement)
+    let syncChannel = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      syncChannel = new BroadcastChannel('syntegra_notif_sync');
+      syncChannel.onmessage = () => fetchNotifications();
+    }
+
+    // Listener Realtime Pelamar Baru (khusus akun Admin / HRD / Recruitment)
+    const canSeeApplicants = user.role === 'admin' || user.can_access_recruitment === true || user.has_portal_access === true;
+    let applicantChannel = null;
+
+    if (canSeeApplicants) {
+      applicantChannel = supabase
+        .channel(`portal-realtime-applicants-${user.id}`)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'candidates' }, async (payload) => {
+          const cand = payload.new;
+          if (!cand || (cand.status && cand.status !== 'PENDING')) return;
+
+          const dedupKey = `cand_seen_${user.id}_${cand.id}`;
+          if (localStorage.getItem(dedupKey)) return;
+
+          const msg = `👤 Pelamar Baru: ${cand.nama_lengkap || 'Kandidat Baru'} (${cand.posisi_jabatan || cand.bidang_jasa || 'Umum'})`;
+
+          const { data: exist } = await supabase
+            .from('notifications')
+            .select('id')
+            .eq('userId', Number(user.id))
+            .eq('type', 'applicant')
+            .ilike('message', `%${cand.nama_lengkap || ''}%`)
+            .limit(1);
+
+          if (!exist || exist.length === 0) {
+            const res = await sendNotifications([{
+              userId: user.id,
+              type: 'applicant',
+              message: msg,
+              taskId: null,
+            }]);
+            if (res.success) localStorage.setItem(dedupKey, '1');
+          } else {
+            localStorage.setItem(dedupKey, '1');
+          }
+          fetchNotifications();
+        })
+        .subscribe();
+    }
+
+    // Fallback polling 10 detik agar tetap realtime walau websocket sempat putus
+    const fastPollInterval = setInterval(() => {
+      fetchNotifications();
+    }, 10000);
+
+    // Cek ulang deadline & overdue setiap 60 detik
+    const reminderInterval = setInterval(() => {
+      checkTaskDeadlineAndOverdue(user.id, menuNotifPrefs.task !== false).then((inserted) => {
+        if (inserted) fetchNotifications();
+      });
+    }, 60000);
 
     return () => {
       supabase.removeChannel(notifChannel);
+      if (applicantChannel) supabase.removeChannel(applicantChannel);
+      if (syncChannel) syncChannel.close();
+      clearInterval(fastPollInterval);
+      clearInterval(reminderInterval);
     };
-  }, [user]);
+  }, [user?.id, menuNotifPrefs]);
+
+  // Hitung badge unread per menu utama untuk ditampilkan di kartu Portal Home
+  const unreadTaskCount = notifications.filter(n => !n.read_status && ['task', 'chat', 'deadline', 'system'].includes(n.type)).length;
+  const unreadMailCount = notifications.filter(n => !n.read_status && n.type === 'mail').length;
+  const unreadHrdCount = notifications.filter(n => !n.read_status && ['applicant', 'hrd'].includes(n.type)).length;
 
   const handleReadNotification = async (notif) => {
     try {
-      // Tandai sudah dibaca di database
-      await supabase.from('notifications').update({ read_status: true }).eq('id', notif.id);
-      fetchNotifications();
-      
-      setIsNotifOpen(false); // Tutup dropdown
+      const { error } = await supabase
+        .from('notifications')
+        .update({ read_status: true })
+        .eq('id', notif.id);
 
-      // Arahkan otomatis ke halaman yang sesuai
-      if (notif.type === 'chat') {
+      if (error) console.error('[PortalHome] Gagal update read_status:', error.message);
+
+      setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, read_status: true } : n));
+      broadcastNotifSync();
+      setIsNotifOpen(false);
+
+      // Routing tepat sesuai tipe notifikasi
+      if (notif.type === 'mail') {
         navigate('/communication');
+      } else if (notif.type === 'applicant' || notif.type === 'hrd') {
+        navigate('/recruitment-admin');
+      } else if (notif.type === 'payslip') {
+        setShowMyPayslipsModal(true);
+      } else if (notif.type === 'finance') {
+        navigate('/finance');
       } else if (notif.taskId) {
-        navigate(`/TaskManagement?taskId=${notif.taskId}`);
+        const chatQuery = notif.type === 'chat' ? '&openChat=1' : '';
+        navigate(`/TaskManagement?taskId=${notif.taskId}${chatQuery}`);
       } else {
         navigate('/TaskManagement');
       }
     } catch (err) {
-      console.error("Gagal update notifikasi:", err);
+      console.error('Gagal update notifikasi:', err);
     }
   };
 
   const handleReadAllNotifs = async () => {
     try {
-      // Tandai semua notifikasi milik user ini sebagai terbaca
-      await supabase.from('notifications').update({ read_status: true }).eq('userId', user.id);
-      fetchNotifications();
+      const { error } = await supabase
+        .from('notifications')
+        .update({ read_status: true })
+        .eq('userId', Number(user.id))
+        .eq('read_status', false);
+
+      if (error) console.error('[PortalHome] Gagal menandai semua dibaca:', error.message);
+
+      setNotifications(prev => prev.map(n => ({ ...n, read_status: true })));
+      broadcastNotifSync();
     } catch (err) {
-      console.error("Gagal membersihkan notifikasi:", err);
+      console.error('Gagal membersihkan notifikasi:', err);
     }
   };
 
@@ -766,8 +1003,22 @@ const PortalHome = () => {
                     ) : (
                       notifications.map(notif => (
                         <div key={notif.id} onClick={() => handleReadNotification(notif)} className={`p-4 border-b border-slate-50 cursor-pointer flex gap-3 hover:bg-slate-50 transition-colors ${!notif.read_status ? 'bg-blue-50/10' : ''}`}>
-                          <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 border-white shadow-sm ${notif.type === 'chat' ? 'bg-blue-100 text-blue-600' : 'bg-emerald-100 text-emerald-600'}`}>
-                            {notif.type === 'chat' ? <MessageSquare size={16} /> : <CheckSquare size={16} />}
+                          <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 border-white shadow-sm ${
+                            notif.type === 'mail' ? 'bg-indigo-100 text-indigo-600'
+                            : notif.type === 'chat' ? 'bg-blue-100 text-blue-600'
+                            : notif.type === 'deadline' ? 'bg-red-100 text-red-600'
+                            : (notif.type === 'applicant' || notif.type === 'hrd') ? 'bg-amber-100 text-amber-700'
+                            : notif.type === 'payslip' ? 'bg-sky-100 text-sky-600'
+                            : notif.type === 'finance' ? 'bg-teal-100 text-teal-600'
+                            : 'bg-emerald-100 text-emerald-600'
+                          }`}>
+                            {notif.type === 'mail' ? <Mail size={16} />
+                              : notif.type === 'chat' ? <MessageSquare size={16} />
+                              : notif.type === 'deadline' ? <ShieldAlert size={16} />
+                              : (notif.type === 'applicant' || notif.type === 'hrd') ? <Users size={16} />
+                              : notif.type === 'payslip' ? <FileText size={16} />
+                              : notif.type === 'finance' ? <CreditCard size={16} />
+                              : <CheckSquare size={16} />}
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className={`text-xs leading-snug line-clamp-2 ${!notif.read_status ? 'font-black text-slate-800' : 'font-medium text-slate-600'}`}>{notif.message}</p>
@@ -970,7 +1221,14 @@ const PortalHome = () => {
                 <span className="hidden md:inline">{menuNotifPrefs.task ? 'Notif Aktif' : 'Notif Mati'}</span>
               </button>
             </div>
-            <h3 className="text-lg font-black text-slate-900 mb-1">Task Management</h3>
+            <h3 className="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+              Task Management
+              {unreadTaskCount > 0 && (
+                <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                  {unreadTaskCount} Baru
+                </span>
+              )}
+            </h3>
             <p className="text-slate-500 text-xs md:text-sm leading-relaxed mb-6 flex-1">Kelola dan pantau seluruh laporan target kinerja divisi operasional harian.</p>
             <span className="font-bold text-xs text-amber-600 group-hover:underline mt-auto">Buka Dashboard &rarr;</span>
           </div>
@@ -991,7 +1249,14 @@ const PortalHome = () => {
                 <span className="hidden md:inline">{menuNotifPrefs.mail ? 'Notif Aktif' : 'Notif Mati'}</span>
               </button>
             </div>
-            <h3 className="text-lg font-black text-slate-900 mb-1">Pesan Internal (Mail)</h3>
+            <h3 className="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+              Pesan Internal (Mail)
+              {unreadMailCount > 0 && (
+                <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                  {unreadMailCount} Pesan
+                </span>
+              )}
+            </h3>
             <p className="text-slate-500 text-xs md:text-sm leading-relaxed mb-6 flex-1">Kirim instruksi, koordinasi dengan divisi lain, dan tautkan langsung laporan tugas Anda ke dalam pesan.</p>
             <span className="font-bold text-xs text-indigo-600 group-hover:underline mt-auto">Buka Kotak Masuk &rarr;</span>
           </div>
@@ -1054,7 +1319,14 @@ const PortalHome = () => {
                   <span className="hidden md:inline">{menuNotifPrefs.hrd ? 'Notif Aktif' : 'Notif Mati'}</span>
                 </button>
               </div>
-              <h3 className="text-lg font-black text-slate-900 mb-1">Menu HRD</h3>
+              <h3 className="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+                Menu HRD
+                {unreadHrdCount > 0 && (
+                  <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                    {unreadHrdCount} Baru
+                  </span>
+                )}
+              </h3>
               <p className="text-slate-500 text-xs md:text-sm leading-relaxed mb-6 flex-1">Database screening pelamar, kuesioner fisik, uji kompetensi, dan plotting penempatan.</p>
               <span className="font-bold text-xs text-amber-600 group-hover:underline mt-auto">Masuk Modul HRD &rarr;</span>
             </div>
@@ -1079,8 +1351,12 @@ const PortalHome = () => {
 
       {/* MODAL SETTINGS & AKSES */}
       {isSettingsModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white border border-slate-200 w-full max-w-2xl max-h-[85vh] rounded-[2.5rem] flex flex-col shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 md:p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in">
+          <div className={`bg-white border border-slate-200 w-full rounded-[2rem] md:rounded-[2.5rem] flex flex-col shadow-2xl overflow-hidden transition-all duration-300 ${
+            activeSettingsTab === 'access'
+              ? 'max-w-2xl md:max-w-[96vw] max-h-[88vh] md:h-[92vh] md:max-h-[92vh]'
+              : 'max-w-2xl max-h-[85vh]'
+          }`}>
             <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50">
               <div>
                 <h3 className="text-lg font-black text-slate-900 tracking-tight">PENGATURAN KONTROL PORTAL</h3>
@@ -1158,193 +1434,246 @@ const PortalHome = () => {
                 </div>
               )}
 
-              {activeSettingsTab === 'access' && (user?.role === 'admin' || user?.can_manage_hrd_users === true) && (
-                <div className="space-y-4">
-                  <div className="relative mb-4">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16}/>
-                    <input type="text" placeholder="Ketik nama karyawan untuk mencari..." onChange={(e) => setSearch(e.target.value)} className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2.5 pl-10 pr-4 focus:outline-none focus:border-amber-500 text-xs md:text-sm"/>
-                  </div>
-                  <div className="space-y-2">
-                    {allUsers.filter(u => u.name.toLowerCase().includes(search.toLowerCase())).map(u => (
-                      <div key={u.id} className="flex flex-col p-4 bg-slate-50 hover:bg-slate-100/70 rounded-2xl border border-slate-200 transition-all gap-3">
-                        <div className="flex sm:items-center justify-between">
-                            <div>
-                              <p className="font-black text-xs md:text-sm text-slate-900">{u.name}</p>
-                              <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider">{u.role} • {u.division || 'Umum'} • NIK: {u.nik || '-'}</p>
-                            </div>
+              {activeSettingsTab === 'access' && (user?.role === 'admin' || user?.can_manage_hrd_users === true) && (() => {
+                const divisionOptions = [...new Set(allUsers.map(u => u.division).filter(Boolean))].sort();
+                const filteredAccessUsers = allUsers.filter(u => {
+                  const q = search.trim().toLowerCase();
+                  const matchText = !q ||
+                    (u.name || '').toLowerCase().includes(q) ||
+                    (u.nik || '').toLowerCase().includes(q) ||
+                    (u.division || '').toLowerCase().includes(q);
+                  const matchDiv = !accessDivFilter || u.division === accessDivFilter;
+                  return matchText && matchDiv;
+                });
+
+                const activeUser =
+                  filteredAccessUsers.find(u => String(u.id) === String(selectedAccessUserId)) ||
+                  allUsers.find(u => String(u.id) === String(selectedAccessUserId)) ||
+                  filteredAccessUsers[0] ||
+                  null;
+
+                const isPermChecked = (targetU, item) =>
+                  item.defaultTrue ? targetU[item.key] !== false : Boolean(targetU[item.key]);
+
+                const accentStyles = {
+                  slate: { border: 'border-slate-200', header: 'bg-slate-900 text-white', badge: 'bg-white/15 text-white', check: 'accent-slate-900' },
+                  blue: { border: 'border-blue-200', header: 'bg-blue-600 text-white', badge: 'bg-white/20 text-white', check: 'accent-blue-600' },
+                  amber: { border: 'border-amber-200', header: 'bg-amber-500 text-slate-950', badge: 'bg-slate-950/15 text-slate-950', check: 'accent-amber-600' },
+                  emerald: { border: 'border-emerald-200', header: 'bg-emerald-600 text-white', badge: 'bg-white/20 text-white', check: 'accent-emerald-600' },
+                  purple: { border: 'border-purple-200', header: 'bg-purple-600 text-white', badge: 'bg-white/20 text-white', check: 'accent-purple-600' }
+                };
+
+                return (
+                  <div className="h-full">
+                    {/* ========================================================= */}
+                    {/* 1. TAMPILAN KHUSUS LAPTOP / DESKTOP (1 HALAMAN PENUH)     */}
+                    {/* ========================================================= */}
+                    <div className="hidden md:grid md:grid-cols-12 gap-5 h-full min-h-[68vh]">
+                      {/* PANEL KIRI: DAFTAR KARYAWAN */}
+                      <div className="col-span-3 border border-slate-200 rounded-2xl bg-slate-50/70 flex flex-col overflow-hidden">
+                        <div className="p-3.5 bg-white border-b border-slate-200 space-y-2.5 shrink-0">
+                          <div className="relative">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14}/>
+                            <input
+                              type="text"
+                              value={search}
+                              onChange={(e) => setSearch(e.target.value)}
+                              placeholder="Cari nama / NIK..."
+                              className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 pl-9 pr-3 focus:outline-none focus:border-amber-500 text-xs font-bold"
+                            />
+                          </div>
+                          <select
+                            value={accessDivFilter}
+                            onChange={(e) => setAccessDivFilter(e.target.value)}
+                            className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 text-xs font-bold text-slate-700 focus:outline-none focus:border-amber-500 cursor-pointer"
+                          >
+                            <option value="">Semua Divisi ({allUsers.length} Akun)</option>
+                            {divisionOptions.map(div => <option key={div} value={div}>{div}</option>)}
+                          </select>
                         </div>
-                        <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mt-2">
-                             
-                             {/* TAMBAHAN MENU HITUNG PASAR */}
-                             <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Akses Operasional Lapangan</div>
-                             {/* <label className="flex items-center gap-2 cursor-pointer bg-purple-50/50 px-2 py-1.5 rounded-lg border border-purple-200">
-                                <input type="checkbox" checked={u.can_access_market_counter || false} onChange={(e) => updatePermission(u.id, 'can_access_market_counter', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-800">Akses Hitung Parkir Pasar</span>
-                             </label> */}
-                             <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
 
-                             {/* --- KUSTOMISASI AKSES MENU DASAR --- */}
-                             <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-800 uppercase tracking-widest">Akses Menu Dasar (Umum)</div>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">
-                                <input type="checkbox" checked={u.can_access_task !== false} onChange={(e) => updatePermission(u.id, 'can_access_task', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Task Management</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">
-                                <input type="checkbox" checked={u.can_access_mail !== false} onChange={(e) => updatePermission(u.id, 'can_access_mail', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Pesan Internal</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors">
-                                <input type="checkbox" checked={u.can_access_payslip !== false} onChange={(e) => updatePermission(u.id, 'can_access_payslip', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Slip Gaji</span>
-                             </label>
-
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-purple-600 uppercase tracking-widest">Akses Modul Parkir Dasar</div>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-purple-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_access_menu || false} onChange={(e) => updatePermission(u.id, 'pkr_access_menu', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Menu Parkir</span>
-                             </label>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-purple-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_submit_report || false} onChange={(e) => updatePermission(u.id, 'pkr_submit_report', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Input Data Laporan</span>
-                             </label>
-
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-indigo-500 uppercase tracking-widest mt-2">Akses Tampilan Grafik & Log</div>
-                             
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_log_harian || false} onChange={(e) => updatePermission(u.id, 'pkr_view_log_harian', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Ringkasan & Log Laporan</span>
-                             </label>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-purple-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_global || false} onChange={(e) => updatePermission(u.id, 'pkr_view_global', e.target.checked)} className="w-3.5 h-3.5 text-purple-600 focus:ring-purple-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Data Global (Semua Pasar)</span>
-                             </label>
-
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_daily || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_daily', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik Trend Harian</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_shift || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_shift', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik Sebaran Shift</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_market || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_market', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik Total Semua Pasar</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-indigo-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_chart_monthly || false} onChange={(e) => updatePermission(u.id, 'pkr_view_chart_monthly', e.target.checked)} className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Grafik 12 Bulan</span>
-                             </label>
-                             
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-emerald-50 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_qty || false} onChange={(e) => updatePermission(u.id, 'pkr_view_qty', e.target.checked)} className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Tampilkan Data Quantity</span>
-                             </label>
-
-                             <div className="col-span-2 md:col-span-3 text-[9px] font-black text-rose-500 uppercase tracking-widest mt-2">Akses Fitur Markup Income</div>
-                             <label className="flex items-center gap-2 cursor-pointer bg-rose-50/50 px-2 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-100 transition-colors">
-                                <input type="checkbox" checked={u.pkr_access_setting || false} onChange={(e) => updatePermission(u.id, 'pkr_access_setting', e.target.checked)} className="w-3.5 h-3.5 text-rose-600 rounded border-rose-300"/>
-                                <span className="text-[10px] font-bold text-slate-800">Akses Menu Setting Markup</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-rose-50/50 px-2 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-100 transition-colors">
-                                <input type="checkbox" checked={u.pkr_view_markup || false} onChange={(e) => updatePermission(u.id, 'pkr_view_markup', e.target.checked)} className="w-3.5 h-3.5 text-rose-600 rounded border-rose-300"/>
-                                <span className="text-[10px] font-bold text-slate-800">Tampilkan Data Termarkup</span>
-                             </label>
-                              <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-
-                              <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Akses Sub-Menu HRD</div>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.has_portal_access || false} onChange={(e) => updatePermission(u.id, 'has_portal_access', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses HRD</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_create_hrd || false} onChange={(e) => updatePermission(u.id, 'can_create_hrd', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Buat Data</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_edit_hrd || false} onChange={(e) => updatePermission(u.id, 'can_edit_hrd', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Edit Data</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_delete_hrd || false} onChange={(e) => updatePermission(u.id, 'can_delete_hrd', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Hapus Data</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_hrd_users || false} onChange={(e) => updatePermission(u.id, 'can_manage_hrd_users', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Akses Management Users</span>
-                             </label>
-                             <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_portal_info || false} onChange={(e) => updatePermission(u.id, 'can_manage_portal_info', e.target.checked)} className="w-3.5 h-3.5"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Info</span>
-                             </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_recruitment || false} onChange={(e) => updatePermission(u.id, 'can_access_recruitment', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Recruitment</span>
-                              </label>
-
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_hris || false} onChange={(e) => updatePermission(u.id, 'can_access_hris', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu HRIS</span>
-                              </label>
-
-                              <div className="col-span-2 md:col-span-3 h-px bg-slate-200 my-1"></div>
-                              <div className="col-span-2 md:col-span-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">Akses Sub-Menu Finance</div>
-
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance_dashboard || false} onChange={(e) => updatePermission(u.id, 'can_access_finance_dashboard', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Dashboard</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance || false} onChange={(e) => updatePermission(u.id, 'can_access_finance', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Akses Modul</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_cashflow || false} onChange={(e) => updatePermission(u.id, 'can_manage_cashflow', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Arus Kas</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_payroll || false} onChange={(e) => updatePermission(u.id, 'can_manage_payroll', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Payroll</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_manage_finance || false} onChange={(e) => updatePermission(u.id, 'can_manage_finance', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Kelola Invoice</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_approve_finance || false} onChange={(e) => updatePermission(u.id, 'can_approve_finance', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Hak Approval</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_cashflow || false} onChange={(e) => updatePermission(u.id, 'can_access_cashflow', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Arus Kas</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_invoice || false} onChange={(e) => updatePermission(u.id, 'can_access_invoice', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Invoice</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance_report || false} onChange={(e) => updatePermission(u.id, 'can_access_finance_report', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Laporan</span>
-                              </label>
-                              <label className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
-                                <input type="checkbox" checked={u.can_access_finance_settings || false} onChange={(e) => updatePermission(u.id, 'can_access_finance_settings', e.target.checked)} className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-500 rounded border-slate-300"/>
-                                <span className="text-[10px] font-bold text-slate-700">Menu Setting</span>
-                              </label>
+                        <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1.5">
+                          {filteredAccessUsers.length === 0 ? (
+                            <p className="text-center py-8 text-xs font-bold text-slate-400">Karyawan tidak ditemukan.</p>
+                          ) : (
+                            filteredAccessUsers.map(u => {
+                              const isSelected = activeUser && String(activeUser.id) === String(u.id);
+                              return (
+                                <button
+                                  key={u.id}
+                                  type="button"
+                                  onClick={() => setSelectedAccessUserId(u.id)}
+                                  className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                                    isSelected
+                                      ? 'bg-slate-900 text-white border-slate-900 shadow-md'
+                                      : 'bg-white text-slate-800 border-slate-200 hover:border-amber-400 hover:bg-amber-50/30'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-black text-xs truncate">{u.name}</p>
+                                    <p className={`text-[9px] font-bold uppercase tracking-wider truncate mt-0.5 ${isSelected ? 'text-amber-300' : 'text-slate-400'}`}>
+                                      {u.role} • {u.division || 'Umum'}
+                                    </p>
+                                    <p className={`text-[9px] font-semibold truncate ${isSelected ? 'text-slate-300' : 'text-slate-400'}`}>
+                                      NIK: {u.nik || '-'}
+                                    </p>
+                                  </div>
+                                  {isSelected && <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>}
+                                </button>
+                              );
+                            })
+                          )}
                         </div>
                       </div>
-                    ))}
-                    {allUsers.filter(u => u.name.toLowerCase().includes(search.toLowerCase())).length === 0 && (
-                      <div className="text-center py-6 text-slate-400 text-xs">Karyawan tidak ditemukan.</div>
-                    )}
+
+                      {/* PANEL KANAN: MATRIKS SEMUA MENU & SUB-MENU DALAM 1 HALAMAN */}
+                      <div className="col-span-9 flex flex-col overflow-hidden">
+                        {!activeUser ? (
+                          <div className="flex-1 flex items-center justify-center border-2 border-dashed border-slate-200 rounded-2xl text-slate-400 text-sm font-bold">
+                            Pilih karyawan di sebelah kiri untuk mengatur hak aksesnya.
+                          </div>
+                        ) : (
+                          <>
+                            {/* HEADER KARYAWAN TERPILIH */}
+                            <div className="bg-slate-950 text-white px-5 py-3.5 rounded-2xl mb-4 flex items-center justify-between gap-4 shrink-0">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2.5">
+                                  <h4 className="font-black text-base truncate">{activeUser.name}</h4>
+                                  <span className="bg-amber-400 text-slate-950 text-[10px] font-black uppercase px-2 py-0.5 rounded-md">
+                                    {activeUser.role}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
+                                  NIK: {activeUser.nik || '-'} • Divisi: {activeUser.division || 'Umum'} • Jabatan: {activeUser.position || '-'}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {savingAccessUserId === activeUser.id ? (
+                                  <span className="text-[10px] font-black text-amber-300 bg-white/10 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                                    <RefreshCw size={12} className="animate-spin"/> Menyimpan...
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-black text-emerald-400 bg-emerald-500/15 border border-emerald-400/30 px-3 py-1.5 rounded-xl">
+                                    Otomatis Tersimpan
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* GRID 1 HALAMAN: SEMUA 5 MODUL & SUB-MENU */}
+                            <div className="flex-1 overflow-y-auto custom-scrollbar pr-1">
+                              <div className="grid grid-cols-2 xl:grid-cols-3 gap-3.5 pb-4">
+                                {ACCESS_MODULES.map(mod => {
+                                  const st = accentStyles[mod.accent];
+                                  const checkedCount = mod.items.filter(it => isPermChecked(activeUser, it)).length;
+                                  const allChecked = checkedCount === mod.items.length;
+
+                                  return (
+                                    <div key={mod.id} className={`border ${st.border} rounded-2xl overflow-hidden bg-white shadow-xs flex flex-col`}>
+                                      <div className={`${st.header} px-3.5 py-2.5 flex items-center justify-between gap-2`}>
+                                        <div className="min-w-0">
+                                          <p className="font-black text-[11px] uppercase tracking-wider truncate">{mod.title}</p>
+                                          <span className="text-[9px] opacity-85 font-bold">{checkedCount}/{mod.items.length} Aktif</span>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const payload = {};
+                                            mod.items.forEach(it => { payload[it.key] = !allChecked; });
+                                            updateBulkPermissions(activeUser.id, payload);
+                                          }}
+                                          className={`${st.badge} px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider hover:opacity-80 transition shrink-0 cursor-pointer`}
+                                        >
+                                          {allChecked ? 'Matikan Semua' : 'Pilih Semua'}
+                                        </button>
+                                      </div>
+
+                                      <div className="p-2.5 space-y-1.5 flex-1 bg-slate-50/40">
+                                        {mod.items.map(item => {
+                                          const checked = isPermChecked(activeUser, item);
+                                          return (
+                                            <label
+                                              key={item.key}
+                                              className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl border cursor-pointer transition-all ${
+                                                checked
+                                                  ? 'bg-white border-slate-300 shadow-2xs'
+                                                  : 'bg-slate-50/60 border-transparent hover:bg-white hover:border-slate-200'
+                                              }`}
+                                            >
+                                              <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={(e) => updatePermission(activeUser.id, item.key, e.target.checked)}
+                                                className={`w-3.5 h-3.5 rounded shrink-0 cursor-pointer ${st.check}`}
+                                              />
+                                              <span className={`text-[11px] leading-tight ${checked ? 'font-bold text-slate-900' : 'font-medium text-slate-500'}`}>
+                                                {item.label}
+                                              </span>
+                                            </label>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* ========================================================= */}
+                    {/* 2. TAMPILAN KHUSUS HP / MOBILE (TETAP SAMA SEPERTI AWAL)  */}
+                    {/* ========================================================= */}
+                    <div className="md:hidden space-y-4">
+                      <div className="relative mb-4">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16}/>
+                        <input
+                          type="text"
+                          value={search}
+                          placeholder="Ketik nama karyawan untuk mencari..."
+                          onChange={(e) => setSearch(e.target.value)}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2.5 pl-10 pr-4 focus:outline-none focus:border-amber-500 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-3">
+                        {filteredAccessUsers.map(u => (
+                          <div key={u.id} className="flex flex-col p-4 bg-slate-50 rounded-2xl border border-slate-200 gap-3">
+                            <div>
+                              <p className="font-black text-xs text-slate-900">{u.name}</p>
+                              <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider">{u.role} • {u.division || 'Umum'} • NIK: {u.nik || '-'}</p>
+                            </div>
+                            <div className="space-y-3">
+                              {ACCESS_MODULES.map(mod => (
+                                <div key={mod.id} className="pt-2 border-t border-slate-200 first:border-t-0 first:pt-0">
+                                  <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1.5">{mod.title}</p>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    {mod.items.map(item => (
+                                      <label key={item.key} className="flex items-center gap-2 cursor-pointer bg-white px-2 py-1.5 rounded-lg border border-slate-200">
+                                        <input
+                                          type="checkbox"
+                                          checked={isPermChecked(u, item)}
+                                          onChange={(e) => updatePermission(u.id, item.key, e.target.checked)}
+                                          className="w-3.5 h-3.5 rounded shrink-0"
+                                        />
+                                        <span className="text-[10px] font-bold text-slate-700 leading-tight">{item.label}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                        {filteredAccessUsers.length === 0 && (
+                          <div className="text-center py-6 text-slate-400 text-xs">Karyawan tidak ditemukan.</div>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -1681,137 +2010,183 @@ const PortalHome = () => {
                </div>
             </div>
 
-            {/* KERTAS SLIP GAJI (AREA YANG AKAN DIJADIKAN PDF) */}
-            <div id="official-payslip-print" className="p-8 md:p-12 bg-white text-black font-sans" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
-               <div className="border-[3px] border-black p-4 mb-6 relative flex flex-col items-center justify-center bg-green-50/30">
-                  <div className="absolute left-4 top-4 w-20 h-20 flex flex-col items-center justify-center">
-                    <img src="/Logo_apps.png" alt="Logo" className="w-12 h-12 object-contain" />
-                  </div>
-                  <div className="text-center">
-                     <h1 className="text-3xl font-black uppercase tracking-widest">PAY SLIP</h1>
-                     <h2 className="text-xl font-medium mt-1 text-slate-800">PT Satria Wira Sriwijaya</h2>
-                     <h3 className="text-lg font-bold mt-1 text-slate-900">{selectedPayslip.period_month}</h3>
-                  </div>
-               </div>
+            {/* KERTAS SLIP GAJI (FORMAT RESMI PERUSAHAAN) */}
+            {(() => {
+              const rawDetails = Array.isArray(selectedPayslip.custom_details) ? selectedPayslip.custom_details : [];
+              const savedMeta = rawDetails.find(c => c && c.type === 'meta') || {};
 
-               <div className="mb-6 px-2">
-                  <table className="text-sm font-medium">
-                     <tbody>
-                        <tr><td className="w-40 py-1 text-slate-700">Employee ID</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.nik || '-'}</td></tr>
-                        <tr><td className="py-1 text-slate-700">Employee Name</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.name || '-'}</td></tr>
-                        <tr><td className="py-1 text-slate-700">Position</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.position || '-'}</td></tr>
-                        <tr><td className="py-1 text-slate-700">Area / Site</td><td className="px-2">:</td><td className="font-bold">{selectedPayslip.initial_users?.division || 'Pusat (HO)'}</td></tr>
-                     </tbody>
-                  </table>
-               </div>
+              const formatNum = (val) => {
+                const n = Number(val) || 0;
+                return n === 0 ? '-' : n.toLocaleString('id-ID');
+              };
 
-               <table className="w-full border-collapse border-[3px] border-black text-sm mb-8">
-                  <thead>
-                     <tr className="bg-blue-100 border-b-[3px] border-black">
-                        <th className="border-r border-black p-2 text-center w-1/4 font-black">Earning</th>
-                        <th className="border-r-[3px] border-black p-2 text-center w-1/4 font-black">Amount</th>
-                        <th className="border-r border-black p-2 text-center w-1/4 font-black">Deductions</th>
-                        <th className="p-2 text-center w-1/4 font-black">Amount</th>
-                     </tr>
-                  </thead>
-                  <tbody>
-                     {(() => {
-                        // 1. Kumpulkan semua pemasukan dasar
-                        const earnings = [
-                           { name: 'Gaji Pokok (Basic Salary)', amount: Number(selectedPayslip.base_salary) || 0 }, 
-                           ...(selectedPayslip.custom_details || []).filter(c => c.type === 'earning').map(c => ({ name: c.name, amount: Number(c.amount) }))
-                        ];
-                        
-                        // 2. Kumpulkan semua potongan dasar
-                        const deductions = (selectedPayslip.custom_details || []).filter(c => c.type === 'deduction').map(c => ({ name: c.name, amount: Number(c.amount) }));
-                        
-                        // 3. Kalkulasi selisih untuk mendeteksi Prorata (Ketidakhadiran)
-                        let tempTotalEarning = earnings.reduce((sum, e) => sum + e.amount, 0);
-                        let tempTotalDeduction = deductions.reduce((sum, d) => sum + d.amount, 0);
-                        const expectedNet = tempTotalEarning - tempTotalDeduction;
-                        const actualNet = Number(selectedPayslip.net_salary);
+              const formatMonthTitle = (ym) => {
+                if (!ym || !/^\d{4}-\d{2}$/.test(String(ym).trim())) return ym || '-';
+                const [y, m] = String(ym).trim().split('-');
+                const bulan = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+                return `${bulan[Number(m) - 1] || m} ${y}`;
+              };
 
-                        // JIKA Gaji Bersih lebih kecil dari perhitungan kotor (Ada pemotongan hari kerja / Prorata oleh HRD)
-                        if (expectedNet > actualNet) {
-                            const selisihProrata = expectedNet - actualNet;
-                            deductions.unshift({ 
-                                name: 'Potongan Kehadiran (Prorata / Absen)', 
-                                amount: selisihProrata 
-                            });
-                        } 
-                        // JIKA Gaji Bersih LEBIH BESAR (Misal sistem menggunakan mode Pekerja Harian / Tambahan lain)
-                        else if (actualNet > expectedNet) {
-                            const selisihTambahan = actualNet - expectedNet;
-                            earnings.push({ 
-                                name: 'Penyesuaian Upah Harian / Kehadiran', 
-                                amount: selisihTambahan 
-                            });
-                        }
+              const baseVal = Number(selectedPayslip?.base_salary) || 0;
+              const netVal = Number(selectedPayslip?.net_salary) || 0;
 
-                        // 4. Totalkan Ulang Setelah Penyesuaian
-                        const totalEarning = earnings.reduce((sum, e) => sum + e.amount, 0);
-                        const totalDeduction = deductions.reduce((sum, d) => sum + d.amount, 0);
-                        
-                        const maxRows = Math.max(earnings.length, deductions.length) || 1; 
-                        const rows = [];
-                        
-                        // Render baris berselang-seling
-                        for (let i = 0; i < maxRows; i++) {
-                           rows.push(
-                              <tr key={i} className="border-b border-black align-top">
-                                 <td className="border-r border-black p-2">{earnings[i] ? earnings[i].name : ''}</td>
-                                 <td className="border-r-[3px] border-black p-2 text-right">
-                                    {earnings[i] ? <span className="flex justify-between"><span>Rp</span><span>{earnings[i].amount.toLocaleString('id-ID')}</span></span> : ''}
-                                 </td>
-                                 <td className="border-r border-black p-2">{deductions[i] ? deductions[i].name : ''}</td>
-                                 <td className="p-2 text-right text-red-600">
-                                    {deductions[i] ? <span className="flex justify-between"><span>Rp</span><span>{deductions[i].amount.toLocaleString('id-ID')}</span></span> : ''}
-                                 </td>
+              const uploadedEarnings = rawDetails
+                .filter(c => c && c.type === 'earning' && Number(c.amount) > 0)
+                .map(e => ({ name: e.name, amount: Number(e.amount) }));
+
+              const earnings = [];
+              if (baseVal > 0 || uploadedEarnings.length === 0) {
+                earnings.push({ name: 'Basic Salary', amount: baseVal });
+              }
+              earnings.push(...uploadedEarnings);
+
+              const deductions = rawDetails
+                .filter(c => c && c.type === 'deduction' && Number(c.amount) > 0)
+                .map(d => ({ name: d.name, amount: Number(d.amount) }));
+
+              const benefits = rawDetails
+                .filter(c => c && c.type === 'benefit' && Number(c.amount) > 0)
+                .map(b => ({ name: b.name, amount: Number(b.amount) }));
+
+              const totalEarning = earnings.reduce((sum, e) => sum + e.amount, 0);
+              const totalDeduction = deductions.reduce((sum, d) => sum + d.amount, 0);
+              const totalBenefit = benefits.reduce((sum, b) => sum + b.amount, 0);
+              const actualNet = netVal || Math.max(0, totalEarning - totalDeduction);
+              const maxRows = Math.max(earnings.length, deductions.length, 1);
+
+              return (
+                <div
+                  id="official-payslip-print"
+                  style={{
+                    width: '720px',
+                    margin: '0 auto',
+                    padding: '16px',
+                    backgroundColor: '#ffffff',
+                    color: '#000000',
+                    fontFamily: 'Arial, Helvetica, sans-serif',
+                    boxSizing: 'border-box'
+                  }}
+                >
+                  <div style={{ border: '2px solid #000000', backgroundColor: '#ffffff' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', backgroundColor: '#ebf1de' }}>
+                      <tbody>
+                        <tr>
+                          <td style={{ width: '110px', padding: '12px 16px', verticalAlign: 'middle', borderBottom: '2px solid #000000' }}>
+                            <img src="/Logo_apps.png" alt="Logo" style={{ width: '54px', height: '54px', objectFit: 'contain', display: 'block' }} />
+                          </td>
+                          <td style={{ textAlign: 'center', padding: '12px 10px', verticalAlign: 'middle', borderBottom: '2px solid #000000' }}>
+                            <div style={{ fontSize: '18px', fontWeight: '700', letterSpacing: '0.5px', lineHeight: '1.25' }}>PAY SLIP</div>
+                            <div style={{ fontSize: '13.5px', fontWeight: '400', marginTop: '3px', lineHeight: '1.25' }}>PT Satria Wira Sriwijaya</div>
+                            <div style={{ fontSize: '12.5px', fontWeight: '700', marginTop: '3px', lineHeight: '1.25' }}>{formatMonthTitle(selectedPayslip.period_month)}</div>
+                          </td>
+                          <td style={{ width: '110px', borderBottom: '2px solid #000000' }}></td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    <div style={{ padding: '14px 18px 18px 18px' }}>
+                      <table style={{ borderCollapse: 'collapse', fontSize: '11.5px', lineHeight: '1.45', marginBottom: '12px' }}>
+                        <tbody>
+                          <tr><td style={{ width: '150px', padding: '1.5px 0' }}>Employee ID</td><td style={{ width: '14px', textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{selectedPayslip.initial_users?.nik || '-'}</td></tr>
+                          <tr><td style={{ padding: '1.5px 0' }}>Employee Name</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{selectedPayslip.initial_users?.name || '-'}</td></tr>
+                          <tr><td style={{ padding: '1.5px 0' }}>Position</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{savedMeta.position || selectedPayslip.initial_users?.position || '-'}</td></tr>
+                          <tr><td style={{ padding: '1.5px 0' }}>PTKP Status</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{savedMeta.ptkp_status || '-'}</td></tr>
+                          <tr><td style={{ padding: '1.5px 0' }}>Join Date</td><td style={{ textAlign: 'center' }}>:</td><td style={{ padding: '1.5px 0' }}>{savedMeta.join_date || '-'}</td></tr>
+                        </tbody>
+                      </table>
+
+                      <table style={{ width: '100%', borderCollapse: 'collapse', border: '2px solid #000000', fontSize: '11.5px', tableLayout: 'fixed' }}>
+                        <thead>
+                          <tr style={{ backgroundColor: '#b8cce4' }}>
+                            <th style={{ width: '32%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderRight: '1.5px solid #000000', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Earning</th>
+                            <th style={{ width: '18%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderRight: '2px solid #000000', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Amount</th>
+                            <th style={{ width: '32%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderRight: '1.5px solid #000000', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Deductions</th>
+                            <th style={{ width: '18%', padding: '6px 8px 8px 8px', textAlign: 'center', fontWeight: '700', borderBottom: '2px solid #000000', verticalAlign: 'middle' }}>Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Array.from({ length: maxRows }).map((_, idx) => {
+                            const ear = earnings[idx];
+                            const ded = deductions[idx];
+                            return (
+                              <tr key={idx}>
+                                <td style={{ padding: '4px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle', lineHeight: '1.35' }}>{ear ? ear.name : '\u00A0'}</td>
+                                <td style={{ padding: '4px 8px', borderRight: '2px solid #000000', textAlign: 'right', verticalAlign: 'middle', lineHeight: '1.35', fontVariantNumeric: 'tabular-nums' }}>{ear ? formatNum(ear.amount) : '\u00A0'}</td>
+                                <td style={{ padding: '4px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle', lineHeight: '1.35' }}>{ded ? ded.name : '\u00A0'}</td>
+                                <td style={{ padding: '4px 8px', textAlign: 'right', verticalAlign: 'middle', lineHeight: '1.35', fontVariantNumeric: 'tabular-nums' }}>{ded ? formatNum(ded.amount) : '\u00A0'}</td>
                               </tr>
-                           );
-                        }
-                        
-                        // Render Baris Total
-                        return (
-                           <>
-                              {rows}
-                              <tr className="border-t-[3px] border-black font-black bg-slate-100">
-                                 <td className="border-r border-black p-2 uppercase text-xs">Total Pendapatan</td>
-                                 <td className="border-r-[3px] border-black p-2 text-right"><span className="flex justify-between"><span>Rp</span><span>{totalEarning.toLocaleString('id-ID')}</span></span></td>
-                                 <td className="border-r border-black p-2 uppercase text-xs">Total Potongan</td>
-                                 <td className="p-2 text-right text-red-700"><span className="flex justify-between"><span>Rp</span><span>{totalDeduction.toLocaleString('id-ID')}</span></span></td>
-                              </tr>
-                              
-                              {/* BARIS TAKE HOME PAY */}
-                              <tr className="font-black bg-white border-t-[3px] border-black">
-                                 <td colSpan="2" className="border-r-[3px] border-black p-2 bg-white"></td>
-                                 <td className="border-r border-black p-3 text-sm uppercase tracking-widest text-blue-800 bg-blue-50">Take Home Pay</td>
-                                 <td className="p-3 text-right text-lg text-blue-800 bg-blue-50">
-                                    <span className="flex justify-between"><span>Rp</span><span>{actualNet.toLocaleString('id-ID')}</span></span>
-                                 </td>
-                              </tr>
+                            );
+                          })}
+                          <tr>
+                            <td style={{ height: '14px', borderRight: '1.5px solid #000000' }}></td>
+                            <td style={{ height: '14px', borderRight: '2px solid #000000' }}></td>
+                            <td style={{ height: '14px', borderRight: '1.5px solid #000000' }}></td>
+                            <td style={{ height: '14px' }}></td>
+                          </tr>
+                          <tr style={{ fontWeight: '700' }}>
+                            <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>Total Earning</td>
+                            <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', borderRight: '2px solid #000000', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{totalEarning.toLocaleString('id-ID')}</td>
+                            <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>Total Deductions</td>
+                            <td style={{ padding: '5px 8px 7px 8px', borderTop: '2px solid #000000', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{totalDeduction.toLocaleString('id-ID')}</td>
+                          </tr>
+                          <tr>
+                            <td colSpan="4" style={{ padding: 0, height: '4px', fontSize: '1px', lineHeight: '1px', backgroundColor: '#ffffff', borderTop: '1.5px solid #000000', borderBottom: '1.5px solid #000000' }}>&nbsp;</td>
+                          </tr>
+                          <tr style={{ fontWeight: '700' }}>
+                            <td style={{ padding: '6px 8px 8px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>&nbsp;</td>
+                            <td style={{ padding: '6px 8px 8px 8px', borderRight: '2px solid #000000', verticalAlign: 'middle' }}>&nbsp;</td>
+                            <td style={{ padding: '6px 8px 8px 8px', borderRight: '1.5px solid #000000', verticalAlign: 'middle' }}>Take Home Pay</td>
+                            <td style={{ padding: '6px 8px 8px 8px', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{actualNet.toLocaleString('id-ID')}</td>
+                          </tr>
+                        </tbody>
+                      </table>
 
-                              {/* JIKA GAJI DICICIL / SPLIT PAY DARI FINANCE */}
-                              {selectedPayslip.status === 'PARTIALLY_PAID' && (
-                                 <tr className="font-black bg-white border-t border-black">
-                                    <td colSpan="2" className="border-r-[3px] border-black p-2 bg-white"></td>
-                                    <td className="border-r border-black p-3 text-xs uppercase tracking-widest text-amber-600 bg-amber-50">Telah Dibayarkan</td>
-                                    <td className="p-3 text-right text-sm text-amber-600 bg-amber-50">
-                                       <span className="flex justify-between"><span>Rp</span><span>{Number(selectedPayslip.paid_amount || 0).toLocaleString('id-ID')}</span></span>
-                                    </td>
-                                 </tr>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '18px' }}>
+                        <tbody>
+                          <tr>
+                            <td style={{ width: '54%', verticalAlign: 'top', paddingRight: '16px' }}>
+                              {benefits.length > 0 && (
+                                <>
+                                  <div style={{ fontSize: '11.5px', fontWeight: '700', marginBottom: '6px', display: 'inline-block', borderBottom: '1px solid #000000', paddingBottom: '2px' }}>Benefit*</div>
+                                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10.5px', lineHeight: '1.45' }}>
+                                    <tbody>
+                                      {benefits.map((b, idx) => (
+                                        <tr key={idx}>
+                                          <td style={{ padding: '2px 8px 2px 0', verticalAlign: 'middle' }}>{b.name}</td>
+                                          <td style={{ padding: '2px 0', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{formatNum(b.amount)}</td>
+                                        </tr>
+                                      ))}
+                                      <tr>
+                                        <td style={{ padding: '5px 8px 2px 0', borderTop: '1px solid #000000', fontWeight: '700', verticalAlign: 'middle' }}>Total Benefit</td>
+                                        <td style={{ padding: '5px 0 2px 0', borderTop: '1px solid #000000', fontWeight: '700', textAlign: 'right', verticalAlign: 'middle', fontVariantNumeric: 'tabular-nums' }}>{totalBenefit.toLocaleString('id-ID')}</td>
+                                      </tr>
+                                    </tbody>
+                                  </table>
+                                </>
                               )}
-                           </>
-                        );
-                     })()}
-                  </tbody>
-               </table>
+                            </td>
+                            <td style={{ width: '46%', verticalAlign: 'top', textAlign: 'right', fontSize: '10.5px', lineHeight: '1.5' }}>
+                              <div style={{ fontSize: '11.5px', fontWeight: '700', fontStyle: 'italic', marginBottom: '6px', display: 'inline-block', borderBottom: '1px solid #000000', paddingBottom: '2px' }}>The amount transferred to,</div>
+                              <div style={{ fontStyle: 'italic' }}>{savedMeta.bank_name || '-'}</div>
+                              <div style={{ fontStyle: 'italic', fontVariantNumeric: 'tabular-nums' }}>{savedMeta.bank_account || '-'}</div>
+                              <div style={{ fontStyle: 'italic' }}>{savedMeta.bank_holder || selectedPayslip.initial_users?.name || '-'}</div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
 
-               <div className="mt-12 text-xs font-bold text-red-600 italic px-2">
-                  <p>*This Pay Slip is computer generated printout and no signature required.</p>
-                  <p>Please note that the contents of this statement should be treated with absolute confidential.</p>
-               </div>
-            </div>
+                      <div style={{ marginTop: '20px', fontSize: '9px', fontStyle: 'italic', color: '#dc2626', lineHeight: '1.55' }}>
+                        {benefits.length > 0 && (
+                          <div>*These are the benefits you'll get from the company, but not included in your Take Home Pay (THP)</div>
+                        )}
+                        <div>This Pay Slip is computer generated printout and no signature required</div>
+                        <div>Please note that the contents of this statement should be treated with absolute confidential</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
