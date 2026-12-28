@@ -6985,6 +6985,47 @@ export default function TaskManagement() {
                       DOKUMEN PELAPORAN PEKERJAAN
                     </span>
                     <p className="text-[9px] font-bold text-slate-500 mt-1">Ref ID: #TASK-{selectedTask.id}</p>
+                    {/* INFO PEMBUAT / PEMBERI, PELAKSANA & UPDATE STATUS TERAKHIR (PDF 1 TUGAS) */}
+                    {/* {(() => {
+                      const isSelf = isSelfCreatedTask(selectedTask);
+                      const lastUpd = getLastStatusUpdateInfo(selectedTask);
+                      return (
+                        <div className="mb-4 border border-slate-300 rounded-lg overflow-hidden bg-slate-50/60 pdf-no-break">
+                          <div className="grid grid-cols-3 divide-x divide-slate-300 text-[9.5px]">
+                            <div className="p-2.5">
+                              <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">
+                                {isSelf ? 'Dibuat Sendiri Oleh' : 'Diberikan Oleh'}
+                              </span>
+                              <span className="font-black text-slate-900 block mt-0.5 uppercase">
+                                {getUserName(selectedTask.assignedBy)}
+                              </span>
+                              <span className="text-[8.5px] font-semibold text-slate-500 block mt-0.5">
+                                {selectedTask.created_at ? formatDateTime(selectedTask.created_at) : '-'}
+                              </span>
+                            </div>
+                            <div className="p-2.5">
+                              <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">
+                                Dikerjakan Oleh (PIC)
+                              </span>
+                              <span className="font-black text-blue-800 block mt-0.5 uppercase">
+                                {getAssigneesNames(selectedTask.assignedTo)}
+                              </span>
+                            </div>
+                            <div className="p-2.5 bg-white">
+                              <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">
+                                Update Status Terakhir
+                              </span>
+                              <span className="font-black text-emerald-700 block mt-0.5 uppercase">
+                                {lastUpd.byName}
+                              </span>
+                              <span className="text-[8.5px] font-bold text-slate-600 block mt-0.5">
+                                {formatStatusLabel(selectedTask.status)} • {lastUpd.at ? formatDateTime(lastUpd.at) : '-'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()} */}
                     <p className="text-[8px] font-semibold text-slate-400">
                       Dicetak: {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
                     </p>
