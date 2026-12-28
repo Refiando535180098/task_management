@@ -4831,17 +4831,31 @@ export default function TaskManagement() {
 
                                 <div className="w-[21%] px-2 py-2 border-r border-slate-300 shrink-0">
                                   <div className="flex flex-col gap-0.5 leading-tight">
-                                    <span className="text-slate-600">Oleh: <span className="font-bold text-slate-900 uppercase">{getUserName(t.assignedBy)}</span></span>
-                                    <span className="text-slate-600">Diberikan: <span className="font-bold text-slate-800">{t.created_at ? formatDateTime(t.created_at) : '-'}</span></span>
+                                    <span className="text-slate-600">
+                                      {isSelfCreatedTask(t) ? 'Dibuat Sendiri:' : 'Diberikan Oleh:'}{' '}
+                                      <span className="font-bold text-slate-900 uppercase">{getUserName(t.assignedBy)}</span>
+                                    </span>
+                                    <span className="text-slate-600">Waktu Buat: <span className="font-bold text-slate-800">{t.created_at ? formatDateTime(t.created_at) : '-'}</span></span>
                                     <span className="text-slate-600">Deadline: <span className={`font-bold ${isNotDoneOverdue ? 'text-red-600' : 'text-slate-800'}`}>{t.dueDate ? formatDateTime(t.dueDate) : '-'}</span></span>
                                   </div>
                                 </div>
 
                                 <div className="w-[16%] px-2 py-2 border-r border-slate-300 shrink-0">
-                                  <div className="flex flex-col gap-0.5 leading-tight">
-                                    <span className="text-slate-600">Selesai: <span className="font-bold text-emerald-700">{t.completed_at ? formatDateTime(t.completed_at) : '-'}</span></span>
-                                    <span className="text-slate-600">Approve: <span className="font-bold text-blue-700 uppercase">{t.approved_by ? getUserName(t.approved_by) : '-'}</span></span>
-                                  </div>
+                                  {(() => {
+                                    const lastUpd = getLastStatusUpdateInfo(t);
+                                    return (
+                                      <div className="flex flex-col gap-0.5 leading-tight">
+                                        <span className="text-slate-600">
+                                          Update: <span className="font-bold text-slate-900 uppercase">{lastUpd.byName}</span>
+                                        </span>
+                                        <span className="text-slate-500 text-[8px] font-bold">
+                                          ({lastUpd.at ? formatDateTime(lastUpd.at) : '-'})
+                                        </span>
+                                        <span className="text-slate-600">Selesai: <span className="font-bold text-emerald-700">{t.completed_at ? formatDateTime(t.completed_at) : '-'}</span></span>
+                                        <span className="text-slate-600">Approve: <span className="font-bold text-blue-700 uppercase">{t.approved_by ? getUserName(t.approved_by) : '-'}</span></span>
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
 
                                 <div className="w-[11%] px-1.5 py-2 text-center uppercase tracking-wider shrink-0 flex flex-col items-center justify-center">
