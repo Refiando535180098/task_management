@@ -6985,6 +6985,121 @@ export default function TaskManagement() {
             </div>
           )}
 
+          {/* === POPUP PILIHAN BUAT TUGAS KHUSUS MOBILE (SESUAI HAK AKSES USER) === */}
+      {isMobileCreateMenuOpen && (() => {
+        const canDelegate = currentUser?.role !== 'staff' || currentUser?.tm_assign_tasks === true;
+        const canCleaning = currentUser?.cleaningAccess === true;
+
+        return (
+          <div className="md:hidden fixed inset-0 z-[75] print:hidden">
+            {/* Backdrop gelap: klik di luar menu untuk menutup */}
+            <div
+              className="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px] animate-in fade-in duration-200"
+              onClick={() => setIsMobileCreateMenuOpen(false)}
+            ></div>
+
+            {/* Kartu Pilihan Menu di atas Bottom Navbar */}
+            <div className="absolute bottom-24 left-4 right-4 bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden animate-in slide-in-from-bottom-6 zoom-in-95 duration-200">
+              <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+                <div>
+                  <h4 className="font-black text-xs text-slate-800 uppercase tracking-wider">
+                    Buat Aktivitas Baru
+                  </h4>
+                  <p className="text-[10px] text-slate-500 font-semibold mt-0.5">
+                    Pilih jenis tugas sesuai akses akun Anda
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileCreateMenuOpen(false)}
+                  className="p-1.5 rounded-full bg-slate-200/70 text-slate-600 hover:bg-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 space-y-2">
+                {/* 1. TUGAS PRIBADI (Semua User) */}
+                <button
+                  type="button"
+                  onClick={() => handleSelectMobileCreate('regular', 'personal')}
+                  className="w-full flex items-center gap-3.5 p-3 rounded-2xl bg-blue-50/70 hover:bg-blue-100/70 border border-blue-100 text-left transition-all active:scale-[0.98]"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <CheckSquare className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-black text-xs text-slate-900">Tugas Pribadi</p>
+                    <p className="text-[10px] font-semibold text-slate-500 truncate">
+                      Catat target pekerjaan untuk diri sendiri
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-blue-400 shrink-0" />
+                </button>
+
+                {/* 2. DELEGASI TUGAS (Hanya Non-Staff atau pemilik akses tm_assign_tasks) */}
+                {canDelegate && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMobileCreate('regular', 'delegate')}
+                    className="w-full flex items-center gap-3.5 p-3 rounded-2xl bg-indigo-50/70 hover:bg-indigo-100/70 border border-indigo-100 text-left transition-all active:scale-[0.98]"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Users className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-black text-xs text-slate-900">Delegasi / Beri Tugas</p>
+                      <p className="text-[10px] font-semibold text-slate-500 truncate">
+                        Tugaskan pekerjaan ke anggota tim atau divisi
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-indigo-400 shrink-0" />
+                  </button>
+                )}
+
+                {/* 3. REQUEST IT (Semua User) */}
+                <button
+                  type="button"
+                  onClick={() => handleSelectMobileCreate('ticketing', 'personal')}
+                  className="w-full flex items-center gap-3.5 p-3 rounded-2xl bg-purple-50/70 hover:bg-purple-100/70 border border-purple-100 text-left transition-all active:scale-[0.98]"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <Activity className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-black text-xs text-slate-900">Request IT</p>
+                    <p className="text-[10px] font-semibold text-slate-500 truncate">
+                      Laporkan kendala perangkat, jaringan, atau sistem
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-purple-400 shrink-0" />
+                </button>
+
+                {/* 4. LAPORAN CLEANING / OB (Hanya pemilik akses cleaningAccess) */}
+                {canCleaning && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMobileCreate('cleaning', 'personal')}
+                    className="w-full flex items-center gap-3.5 p-3 rounded-2xl bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-100 text-left transition-all active:scale-[0.98]"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Camera className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-black text-xs text-slate-900">Laporan OB / Cleaning</p>
+                      <p className="text-[10px] font-semibold text-slate-500 truncate">
+                        Kirim foto & laporan kebersihan area kerja
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-emerald-400 shrink-0" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
           {/* BOTTOM NAVIGATION MOBILE */}
           <div className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-100 shadow-[0_-10px_30px_rgba(0,0,0,0.06)] z-[60] print:hidden">
             <div className="flex justify-between items-center h-[72px] pb-safe px-4">
