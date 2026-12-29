@@ -146,6 +146,7 @@ export default function TaskManagement() {
   const [settingsActiveTab, setSettingsActiveTab] = useState('pengguna'); // <-- State baru untuk Tab Pengaturan
   const [activeChatId, setActiveChatId] = useState(null); 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isMobileCreateMenuOpen, setIsMobileCreateMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isDivMenuOpen, setIsDivMenuOpen] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
@@ -1558,6 +1559,12 @@ export default function TaskManagement() {
         loadTasksFromDB(); // Rollback jika error
       }
     } catch (error) { loadTasksFromDB(); }
+  };
+
+  // Helper buka form tugas dari menu tombol (+) mobile
+  const handleSelectMobileCreate = (formType, assignMode = 'personal') => {
+    setIsMobileCreateMenuOpen(false);
+    handleOpenTaskModal(formType, assignMode);
   };
 
   const handleOpenTaskModal = (formType, assignMode = 'personal') => {
