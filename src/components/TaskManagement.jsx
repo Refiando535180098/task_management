@@ -2573,6 +2573,7 @@ export default function TaskManagement() {
   const navigateTo = (tab, customAction = null) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    setIsMobileCreateMenuOpen(false);
     handleCloseTaskDetail(); 
     if (customAction) customAction();
   };
