@@ -7000,19 +7000,18 @@ export default function TaskManagement() {
               </button>
               
               <div className="relative -top-5 flex justify-center w-16 shrink-0 z-50">
-                 <button type="button" 
-                   onClick={(e) => { 
-                     e.preventDefault();
-                     if (activeTab === 'admin_users') {
-                        setIsUserModalOpen(true); 
-                     } else {
-                        const mode = (currentUser?.role !== 'staff' || currentUser?.tm_assign_tasks) ? 'delegate' : 'personal';
-                        handleOpenTaskModal('regular', mode); 
-                     }
-                   }} 
-                   className="bg-blue-600 text-white w-14 h-14 rounded-full flex items-center justify-center shadow-[0_8px_20px_rgba(79,70,229,0.35)] border-4 border-slate-50 transform transition-transform hover:scale-105 active:scale-95">
-                   {activeTab === 'admin_users' ? <UserPlus className="w-6 h-6" /> : <Plus className="w-7 h-7" strokeWidth={3} />}
-                 </button>
+                 <button
+                    type="button"
+                    onClick={() => setIsMobileCreateMenuOpen((prev) => !prev)}
+                    aria-label="Menu Buat Tugas"
+                    className={`-mt-7 w-14 h-14 rounded-full text-white flex items-center justify-center shadow-lg border-4 border-white transition-all duration-200 active:scale-95 ${
+                      isMobileCreateMenuOpen
+                        ? 'bg-slate-900 shadow-slate-900/30 rotate-45'
+                        : 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/30'
+                    }`}
+                  >
+                    <Plus className="w-7 h-7" />
+                  </button>
               </div>
 
               {(currentUser.role === 'staff' && !currentUser.tm_print_reports) ? (
