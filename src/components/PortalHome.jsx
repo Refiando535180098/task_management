@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-const [searchParams, setSearchParams] = useSearchParams();
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   ClipboardList, Users, LogOut, Settings, X, Search, LayoutDashboard, ImagePlus, 
-  Trash2, Calendar, UserCircle, RefreshCw, KeyRound, ShieldAlert, Bell, BellOff, // <-- Tambahkan BellOff
+  Trash2, Calendar, UserCircle, RefreshCw, KeyRound, ShieldAlert, Bell, BellOff,
   Paperclip, PlusCircle, CreditCard, FileText, Car, Store, Mail, MessageSquare, CheckSquare
 } from 'lucide-react';
 import { supabase } from '../supabase'; 
@@ -16,6 +15,7 @@ import {
 
 const PortalHome = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [user, setUser] = useState(null);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState('profile');
