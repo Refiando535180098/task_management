@@ -4404,19 +4404,21 @@ export default function TaskManagement() {
                                   {t.title}
                                 </h5>
 
-                                {/* KOTAK INFO PEMBUAT/PEMBERI, PELAKSANA & UPDATE STATUS TERAKHIR */}
-                                <div className="bg-slate-50 border border-slate-200/70 rounded-xl p-2.5 space-y-1.5 text-[10px]">
+                                {/* KOTAK INFO PEMBUAT/PEMBERI, DELEGASI & UPDATE STATUS TERAKHIR */}
+                                <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1.5 text-[10px]">
                                    <div className="flex items-start justify-between gap-2">
                                      <span className="text-slate-400 font-bold shrink-0">
-                                       {isSelf ? 'Dibuat:' : 'Diberikan:'}
+                                       {isSelf ? 'Dibuat oleh:' : 'Diberikan oleh:'}
                                      </span>
-                                     <span className="font-extrabold text-slate-700 text-right truncate" title={creatorName}>
+                                     <span className="font-extrabold text-slate-800 text-right truncate" title={creatorName}>
                                        {creatorName}
                                      </span>
                                    </div>
 
                                    <div className="flex items-start justify-between gap-2">
-                                     <span className="text-slate-400 font-bold shrink-0">Dikerjakan:</span>
+                                     <span className="text-slate-400 font-bold shrink-0">
+                                       {isSelf ? 'Tugas milik:' : 'Didelegasikan ke:'}
+                                     </span>
                                      <span className="font-extrabold text-blue-700 text-right truncate" title={assigneesText}>
                                        {assigneesText}
                                      </span>
@@ -4425,7 +4427,7 @@ export default function TaskManagement() {
                                    <div className="pt-1.5 mt-1 border-t border-slate-200/80 space-y-0.5">
                                      <div className="flex items-center justify-between gap-1">
                                        <span className="text-[8.5px] font-black text-slate-400 uppercase tracking-wider">
-                                         {lastUpd.hasUpdate ? 'Update Status:' : 'Dibuat Pada:'}
+                                         {lastUpd.hasUpdate ? 'Update Status:' : 'Status Awal:'}
                                        </span>
                                        <span className={`text-[8.5px] font-black uppercase ${
                                          t.status === 'done' ? 'text-emerald-600'
@@ -4436,7 +4438,7 @@ export default function TaskManagement() {
                                          {formatStatusLabel(t.status)}
                                        </span>
                                      </div>
-                                     <p className="text-[9.5px] font-bold text-slate-700 truncate" title={`${lastUpd.byName} • ${lastUpd.at ? formatDateTime(lastUpd.at) : '-'}`}>
+                                     <p className="text-[9.5px] font-bold text-slate-700 truncate">
                                        Oleh <span className="text-slate-900 font-black">{lastUpd.byName}</span>
                                      </p>
                                      <p className="text-[9px] font-bold text-slate-500 flex items-center gap-1">
@@ -5962,7 +5964,7 @@ export default function TaskManagement() {
                                       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
                                         <div>
                                           <span className="block text-[9px] font-black text-slate-400 uppercase tracking-widest">
-                                            Dikerjakan Oleh (PIC)
+                                            {isSelf ? 'Tugas Milik (Pribadi)' : 'Didelegasikan Ke (Tugas Milik)'}
                                           </span>
                                           <span className="text-xs font-black text-blue-700 block mt-1 leading-snug">
                                             {getAssigneesNames(selectedTask.assignedTo)}
@@ -6198,55 +6200,6 @@ export default function TaskManagement() {
                                   )}
                                 </div>
                               </div>
-                              {/* PANEL LOG RIWAYAT PERUBAHAN — HANYA TAMPIL UNTUK AKUN ADMIN */}
-                              {currentUser?.role === 'admin' && (() => {
-                                const taskLogs = getTaskLogs(selectedTask);
-                                return (
-                                  <div className="bg-slate-900 text-slate-100 p-4 md:p-5 rounded-2xl border border-slate-800 shadow-md">
-                                    <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-800">
-                                      <h4 className="font-black text-amber-400 flex items-center gap-2 text-xs md:text-sm uppercase tracking-wider">
-                                        <Activity className="w-4 h-4"/> Log Riwayat Perubahan (Admin Only)
-                                      </h4>
-                                      <span className="text-[10px] font-black bg-slate-800 text-slate-300 px-2.5 py-1 rounded-lg border border-slate-700">
-                                        {taskLogs.length} Catatan
-                                      </span>
-                                    </div>
-
-                                    {taskLogs.length === 0 ? (
-                                      <p className="text-[11px] text-slate-400 font-bold text-center py-4 border border-dashed border-slate-700 rounded-xl">
-                                        Belum ada riwayat log perubahan pada tugas ini.
-                                      </p>
-                                    ) : (
-                                      <div className="space-y-2.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
-                                        {taskLogs.map((log, idx) => (
-                                          <div key={log.id || idx} className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3 flex flex-col gap-1">
-                                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                              <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded ${
-                                                log.action === 'STATUS_CHANGE' ? 'bg-blue-500/20 text-blue-300'
-                                                : log.action === 'APPROVAL' ? 'bg-emerald-500/20 text-emerald-300'
-                                                : log.action === 'CREATE' ? 'bg-amber-500/20 text-amber-300'
-                                                : 'bg-slate-700 text-slate-300'
-                                              }`}>
-                                                {log.action || 'UPDATE'}
-                                              </span>
-                                              <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                                                <Clock className="w-3 h-3"/> {log.at ? formatDateTime(log.at) : '-'}
-                                              </span>
-                                            </div>
-                                            <p className="text-xs font-bold text-white leading-snug mt-0.5">
-                                              {log.detail}
-                                            </p>
-                                            <p className="text-[10px] font-bold text-slate-400">
-                                              Oleh: <span className="text-amber-300">{log.byName || getUserName(log.byId)}</span>
-                                              {log.byRole ? ` (${String(log.byRole).toUpperCase()})` : ''}
-                                            </p>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
                             </div>
                           </div>
             
